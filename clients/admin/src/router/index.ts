@@ -1,0 +1,37 @@
+import { createRouter, createWebHistory } from 'vue-router'
+import ControlView from '../views/ControlView.vue'
+import CharacterView from '../views/CharacterView.vue'
+import DevicesView from '../views/DevicesView.vue'
+
+export const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    {
+      path: '/',
+      name: 'control',
+      component: ControlView,
+      meta: { title: 'Control & Speech' },
+    },
+    {
+      path: '/character',
+      name: 'character',
+      component: CharacterView,
+      meta: { title: 'Character Library' },
+    },
+    {
+      path: '/devices',
+      name: 'devices',
+      component: DevicesView,
+      meta: { title: 'Devices' },
+    },
+    {
+      path: '/:pathMatch(.*)*',
+      redirect: '/',
+    },
+  ],
+})
+
+router.afterEach((to) => {
+  const section = typeof to.meta.title === 'string' ? to.meta.title : 'Control Deck'
+  document.title = `${section} — Jorogumo`
+})
