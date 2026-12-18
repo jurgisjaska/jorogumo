@@ -25,7 +25,7 @@ type (
 		Camera   bool `json:"camera"`
 	}
 
-	// MotionCommand describes a high-level robot gesture or pose (for Phase 2 Raspberry Pi servos/steppers).
+	// MotionCommand describes a high-level robot gesture or pose for servos/steppers.
 	MotionCommand struct {
 		Gesture  string  `json:"gesture"`
 		PanDeg   float64 `json:"pan_deg,omitempty"`

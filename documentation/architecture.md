@@ -1,8 +1,8 @@
 # Jorogumo Architecture
 
-Jorogumo is organized as a single Go monorepo split into a **Brain** (`cmd/jorogumo`) and **Edge / Hardware Nodes** (`cmd/node`), with thin client surfaces for the Admin Dashboard and Android phone display.
+Jorogumo is organized as a single Go monorepo split into a **Brain** (`cmd/jorogumo`) and **Edge / Hardware Nodes** (`cmd/node`), with embedded UIs for the Admin Dashboard and device face display.
 
-## High-Level System Flow
+## System Overview
 
 ```text
 +---------------------------+        HTTP / JSON         +--------------------------------+
@@ -11,19 +11,19 @@ Jorogumo is organized as a single Go monorepo split into a **Brain** (`cmd/jorog
 +---------------------------+   monitor telemetry        |      (cmd/jorogumo)            |
                                                          |                                |
 +---------------------------+        HTTP / JSON         |  - internal/runtime (State)    |
-|  Phase 1: Android Phone   | <------------------------> |  - internal/assistant (Engine) |
-|  (/device kiosk UI)       |   Face state + voice/chat  |  - internal/ai (Providers)     |
+|  Android Phone            | <------------------------> |  - internal/assistant (Engine) |
+|  (/device kiosk UI)       |   Face state + chat        |  - internal/ai (Providers)     |
 +---------------------------+                            |  - internal/tools (Host tools) |
                                                          |  - internal/database (MariaDB) |
 +---------------------------+        HTTP / JSON         |                                |
-|  Phase 2: Raspberry Pi    | <------------------------> |                                |
+|  Raspberry Pi / Desktop   | <------------------------> |                                |
 |  (cmd/node, linux/arm64)  |   Heartbeats, motion,      +--------------------------------+
 +---------------------------+   sensors, local tools
 ```
 
 ## Core Design Principles
 
-1. **Go-First Everywhere**: Both the server (`cmd/jorogumo`) and robot/companion daemon (`cmd/node`) share Go packages (`internal/hardware`, `internal/runtime`, `internal/tools`), and the admin/device UIs are embedded directly into the Go binary via `//go:embed`.
-2. **Hot-Reloadable Character & Prompts**: `internal/runtime.State` keeps the active character name, persona, system prompt, modular prompt snippets, model, and temperature in a thread-safe live store so changes from `/admin` or `PUT /v1/config` take effect on the very next turn without restarting.
-3. **Hardware Abstraction From Day 1**: `internal/hardware.Controller` defines `SetExpression`, `Move`, and `Speak`. During Phase 1 (Android phone), `MockController` tracks expressions and utterances while the phone renders the face. In Phase 2 (Raspberry Pi), a GPIO/PWM servo driver plugs into the exact same interface.
-4. **Tool-Driven Computer Interaction**: Computer control capabilities live behind `internal/tools.Tool` in `internal/tools.Registry` so every host action is explicit, auditable, and testable.
+1. **Go-First**: Both the server (`cmd/jorogumo`) and edge daemon (`cmd/node`) share Go packages (`internal/hardware`, `internal/runtime`, `internal/tools`), and the admin/device UIs are embedded directly into the Go binary via `//go:embed`.
+2. **Hot-Reloadable Config**: `internal/runtime.State` keeps the active character name, persona, system prompt, prompt snippets, model, and temperature in a thread-safe store so updates from `/admin` or `PUT /v1/config` take effect immediately.
+3. **Hardware Abstraction**: `internal/hardware.Controller` defines `SetExpression`, `Move`, and `Speak`. `MockController` tracks expressions and utterances for screen-only devices, while a GPIO/PWM servo driver can implement the same interface on Raspberry Pi.
+4. **Tool-Driven Computer Interaction**: Computer control capabilities live behind `internal/tools.Tool` in `internal/tools.Registry` so host actions stay explicit and testable.

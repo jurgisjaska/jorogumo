@@ -10,12 +10,12 @@
 
 ## Project Structure
 - `bin/`: Compiled service binaries (gitignored except `.gitignore`)
-- `clients/android/`: Phase 1 Android phone kiosk docs and future thin native wrapper (if needed)
+- `clients/android/`: Android phone kiosk docs and optional native wrapper
 - `cmd/jorogumo/`: Core Brain HTTP service, API, embedded Admin Dashboard (`/admin`), and Device Face UI (`/device`)
 - `cmd/node/`: Edge hardware/companion node CLI (desktop companion & Raspberry Pi ARM64 target)
 - `database/`: MariaDB SQL schema (`schema.sql`) and Stargate SG-1 themed fixtures (`fixtures.sql`)
 - `documentation/`: System architecture (`architecture.md`), API handler (`handlers.md`), and repository (`repositories.md`) conventions
-- `hardware/raspberry-pi/`: Phase 2 Raspberry Pi wiring, motion, and deployment notes
+- `hardware/raspberry-pi/`: Raspberry Pi wiring, motion, and deployment notes
 - `internal/`: Core application packages:
   - `config.go`, `database.go`, `mail.go`: `.env` config loading (`godotenv`), MariaDB connection (`sqlx`), SMTP dialer (`gomail`)
   - `ai/`: LLM `Provider` interface and `MockProvider`
