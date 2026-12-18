@@ -50,6 +50,104 @@ func TestMockProviderGenerate(t *testing.T) {
 			wantExpression: "happy",
 			wantContains:   "2026-12-18T12:00:00Z",
 		},
+		{
+			name: "love keyword triggers love expression",
+			req: Request{
+				Messages: []Message{{Role: RoleUser, Content: "I love this!"}},
+			},
+			wantExpression: "love",
+		},
+		{
+			name: "sad keyword triggers sad expression",
+			req: Request{
+				Messages: []Message{{Role: RoleUser, Content: "I feel sad today."}},
+			},
+			wantExpression: "sad",
+		},
+		{
+			name: "angry keyword triggers angry expression",
+			req: Request{
+				Messages: []Message{{Role: RoleUser, Content: "That made me angry."}},
+			},
+			wantExpression: "angry",
+		},
+		{
+			name: "surprised keyword triggers surprised expression",
+			req: Request{
+				Messages: []Message{{Role: RoleUser, Content: "Whoa, that is wild!"}},
+			},
+			wantExpression: "surprised",
+		},
+		{
+			name: "confused keyword triggers confused expression",
+			req: Request{
+				Messages: []Message{{Role: RoleUser, Content: "Huh, I am confused."}},
+			},
+			wantExpression: "confused",
+		},
+		{
+			name: "sleepy keyword triggers sleepy expression",
+			req: Request{
+				Messages: []Message{{Role: RoleUser, Content: "Time for a nap, goodnight."}},
+			},
+			wantExpression: "sleepy",
+		},
+		{
+			name: "excited keyword triggers excited expression",
+			req: Request{
+				Messages: []Message{{Role: RoleUser, Content: "Amaze! I am so excited!"}},
+			},
+			wantExpression: "excited",
+		},
+		{
+			name: "laughing keyword triggers laughing expression",
+			req: Request{
+				Messages: []Message{{Role: RoleUser, Content: "Haha that joke is hilarious!"}},
+			},
+			wantExpression: "laughing",
+		},
+		{
+			name: "playful keyword triggers playful expression",
+			req: Request{
+				Messages: []Message{{Role: RoleUser, Content: "You are being cheeky, wink."}},
+			},
+			wantExpression: "playful",
+		},
+		{
+			name: "proud keyword triggers proud expression",
+			req: Request{
+				Messages: []Message{{Role: RoleUser, Content: "We nailed it, so proud!"}},
+			},
+			wantExpression: "proud",
+		},
+		{
+			name: "shy keyword triggers shy expression",
+			req: Request{
+				Messages: []Message{{Role: RoleUser, Content: "Aww, you are making me blush."}},
+			},
+			wantExpression: "shy",
+		},
+		{
+			name: "skeptical keyword triggers skeptical expression",
+			req: Request{
+				Messages: []Message{{Role: RoleUser, Content: "I doubt that is true."}},
+			},
+			wantExpression: "skeptical",
+		},
+		{
+			name: "bored keyword triggers bored expression",
+			req: Request{
+				Messages: []Message{{Role: RoleUser, Content: "Meh, this is so boring."}},
+			},
+			wantExpression: "bored",
+		},
+		{
+			name: "scared keyword triggers scared expression",
+			req: Request{
+				Messages: []Message{{Role: RoleUser, Content: "That spooky noise scared me."}},
+			},
+			wantExpression: "scared",
+		},
 	}
 
 	for _, tt := range tests {
@@ -67,6 +165,8 @@ func TestMockProviderGenerate(t *testing.T) {
 			if tt.wantContains != "" {
 				assert.Contains(t, resp.Content, tt.wantContains)
 			}
+			assert.NotContains(t, resp.Content, "Heard:")
+			assert.NotContains(t, resp.Content, "Active prompt length")
 		})
 	}
 }

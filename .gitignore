@@ -34,5 +34,8 @@ go.work.sum
 *.vscode
 .DS_Store
 
-# Temporary agent scripts
+# Temporary agent scripts, downloaded local models, local TTS venv & voice samples
 var/scripts/
+var/models/
+var/tts-venv/
+var/voices/

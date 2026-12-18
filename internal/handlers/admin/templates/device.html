@@ -2,16 +2,15 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <title>{{.Character.Name}} — Device Face</title>
   <style>
     :root {
       color-scheme: dark;
-      --bg: #080a10;
-      --surface: #121622;
-      --eye: #5eead4;
-      --eye-glow: rgba(94, 234, 212, 0.35);
+      --bg: #06080f;
+      --surface: #111624;
+      --border: #252e42;
       --text: #eef2f8;
       --muted: #93a1bc;
       --accent: #7aa2ff;
@@ -20,94 +19,142 @@
 
     * { box-sizing: border-box; }
 
+    html {
+      height: 100%;
+      scroll-padding-bottom: calc(4.5rem + env(safe-area-inset-bottom, 0px));
+    }
+
     body {
       margin: 0;
       min-height: 100dvh;
-      background: var(--bg);
+      background: radial-gradient(circle at 50% 35%, #0d1322 0%, var(--bg) 70%);
       color: var(--text);
       font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      overflow-wrap: break-word;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: space-between;
-      padding: 1.5rem;
+      gap: clamp(0.65rem, 1.5dvh, 1.15rem);
+      padding:
+        max(0.75rem, env(safe-area-inset-top, 0px))
+        max(1rem, env(safe-area-inset-right, 0px))
+        max(0.75rem, env(safe-area-inset-bottom, 0px))
+        max(1rem, env(safe-area-inset-left, 0px));
+    }
+
+    .top-bar {
+      width: 100%;
+      max-width: 720px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem 0.75rem;
+    }
+
+    .top-controls {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    .motion-toggle[aria-pressed="true"] {
+      border-color: var(--accent);
+      color: var(--text);
+    }
+
+    .motion-toggle.voice-attention {
+      border-color: var(--accent);
+      background: var(--accent);
+      color: #091020;
+    }
+
+    .meta {
+      font-size: 0.9rem;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      min-inline-size: 0;
+    }
+
+    .expr-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.2rem 0.65rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-weight: 600;
+      text-transform: capitalize;
+    }
+
+    .motion-toggle {
+      font: inherit;
+      font-size: 0.85rem;
+      min-height: 44px;
+      padding: 0.45rem 0.85rem;
+      border-radius: 0.65rem;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font-weight: 600;
+      cursor: pointer;
     }
 
     .face-stage {
-      flex: 1;
+      flex: 1 1 auto;
+      min-height: 0;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 1.5rem;
+      gap: clamp(0.75rem, 2.5dvh, 1.5rem);
+      width: 100%;
+      max-width: 720px;
+    }
+
+    .face-trigger {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: min(100%, 560px, max(200px, calc((100dvh - 15rem) * 420 / 260)));
+      cursor: pointer;
+      touch-action: manipulation;
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      border-radius: 2rem;
+    }
+
+    .face-trigger:focus-visible {
+      outline: 3px solid var(--accent);
+      outline-offset: 4px;
+    }
+
+    .face-trigger .robot-face-shell {
       width: 100%;
     }
 
-    /* Spider-inspired multi-eye cluster (Rocky / Jorogumo motif) */
-    .eye-cluster {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 1rem;
-      align-items: center;
-      justify-items: center;
-      padding: 2rem;
-    }
-
-    .eye {
-      width: 56px;
-      height: 56px;
-      border-radius: 50%;
-      background: var(--eye);
-      box-shadow: 0 0 28px var(--eye-glow);
-      transition: transform 0.25s ease, opacity 0.25s ease, background-color 0.25s ease;
-    }
-
-    .eye.secondary {
-      width: 32px;
-      height: 32px;
-      opacity: 0.85;
-    }
-
-    body[data-expression="thinking"] .eye {
-      background: #fbbf24;
-      box-shadow: 0 0 28px rgba(251, 191, 36, 0.45);
-      transform: scaleY(0.45);
-    }
-
-    body[data-expression="happy"] .eye {
-      background: #4ade80;
-      box-shadow: 0 0 32px rgba(74, 222, 128, 0.5);
-      transform: scale(1.12);
-    }
-
-    body[data-expression="curious"] .eye.secondary {
-      transform: translateY(-8px) scale(1.15);
-    }
-
-    body[data-expression="listening"] .eye {
-      background: #38bdf8;
-      box-shadow: 0 0 32px rgba(56, 189, 248, 0.55);
-      transform: scale(1.08);
-    }
-
     .reply-box {
+      width: 100%;
       max-width: 680px;
       text-align: center;
-      font-size: 1.2rem;
-      line-height: 1.5;
-      min-height: 3.5rem;
-    }
-
-    .meta {
-      font-size: 0.85rem;
-      color: var(--muted);
+      font-size: clamp(0.95rem, 0.88rem + 0.55dvw, 1.2rem);
+      line-height: 1.45;
+      min-height: 2.25rem;
+      text-wrap: pretty;
     }
 
     form.prompt-bar {
       width: 100%;
       max-width: 680px;
       display: flex;
-      gap: 0.75rem;
+      gap: 0.65rem;
     }
 
     .visually-hidden {
@@ -123,22 +170,24 @@
     }
 
     input {
-      flex: 1;
+      flex: 1 1 auto;
+      min-inline-size: 0;
       font: inherit;
       font-size: max(1rem, 1em);
-      min-height: 52px;
-      padding: 0.75rem 1rem;
+      min-height: 48px;
+      padding: 0.65rem 0.9rem;
       border-radius: 0.75rem;
-      border: 1px solid #2f3749;
+      border: 1px solid var(--border);
       background: var(--surface);
       color: var(--text);
     }
 
-    button {
+    button[type="submit"] {
+      flex: 0 0 auto;
       font: inherit;
       font-size: max(1rem, 1em);
-      min-height: 52px;
-      padding: 0.75rem 1.25rem;
+      min-height: 48px;
+      padding: 0.65rem 1.15rem;
       border-radius: 0.75rem;
       border: none;
       background: var(--accent);
@@ -152,26 +201,145 @@
       outline: 3px solid var(--accent);
       outline-offset: 2px;
     }
+
+    @media (max-height: 540px) and (min-width: 560px) {
+      body:not([data-kiosk="true"]) {
+        display: grid;
+        grid-template-columns: minmax(0, 1.25fr) minmax(240px, 1fr);
+        grid-template-rows: auto minmax(0, 1fr) auto;
+        column-gap: 1.25rem;
+        row-gap: 0.75rem;
+        align-items: center;
+        height: 100dvh;
+      }
+
+      body:not([data-kiosk="true"]) .face-stage {
+        display: contents;
+      }
+
+      body:not([data-kiosk="true"]) .face-trigger {
+        grid-column: 1;
+        grid-row: 1 / -1;
+        justify-self: center;
+        align-self: center;
+        width: min(100%, 540px, max(180px, calc((100dvh - 2.25rem) * 420 / 260)));
+      }
+
+      body:not([data-kiosk="true"]) .top-bar {
+        grid-column: 2;
+        grid-row: 1;
+        max-width: none;
+        align-self: start;
+      }
+
+      body:not([data-kiosk="true"]) .reply-box {
+        grid-column: 2;
+        grid-row: 2;
+        max-width: none;
+        max-height: 100%;
+        overflow-y: auto;
+        text-align: left;
+        align-self: center;
+      }
+
+      body:not([data-kiosk="true"]) form.prompt-bar {
+        grid-column: 2;
+        grid-row: 3;
+        max-width: none;
+        align-self: end;
+      }
+    }
+
+    @media (max-height: 260px) and (min-width: 560px) {
+      body:not([data-kiosk="true"]) {
+        height: auto;
+      }
+    }
+
+{{template "robot-face-styles" .}}
+
+    /* Android pure face-only fullscreen visor mode (/device?kiosk=1) */
+    body[data-kiosk="true"] {
+      width: 100%;
+      height: 100%;
+      padding: 0;
+      gap: 0;
+      background: var(--bg);
+      overflow: hidden;
+      justify-content: center;
+    }
+
+    body[data-kiosk="true"] .face-stage {
+      width: 100dvw;
+      height: 100dvh;
+      max-width: none;
+      gap: 0;
+    }
+
+    body[data-kiosk="true"] .face-trigger {
+      width: 100%;
+      height: 100%;
+      border-radius: 0;
+    }
+
+    body[data-kiosk="true"] .face-trigger .robot-face-shell {
+      width: 100%;
+      height: 100%;
+      aspect-ratio: auto;
+      border: none;
+      border-radius: 0;
+      box-shadow: inset 0 0 48px rgba(0, 0, 0, 0.7);
+      padding:
+        max(0.75rem, env(safe-area-inset-top, 0px))
+        max(0.75rem, env(safe-area-inset-right, 0px))
+        max(0.75rem, env(safe-area-inset-bottom, 0px))
+        max(0.75rem, env(safe-area-inset-left, 0px));
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    body[data-kiosk="true"] .face-trigger .robot-face-svg {
+      width: 100%;
+      height: 100%;
+      max-width: 100%;
+      max-height: 100%;
+    }
   </style>
 </head>
-<body data-expression="{{.Character.Expression}}">
-  <div class="meta"><span id="char-name">{{.Character.Name}}</span> · Mode: <span id="expr-label">{{.Character.Expression}}</span></div>
+<body data-expression="{{.Character.Expression}}" data-kiosk="{{if .Kiosk}}true{{else}}false{{end}}">
+  {{if not .Kiosk}}
+  <header class="top-bar">
+    <div class="meta">
+      <strong id="char-name">{{.Character.Name}}</strong>
+      <span aria-hidden="true">·</span>
+      <span id="expr-label" class="expr-pill">{{.Character.Expression}}</span>
+    </div>
+    <div class="top-controls">
+      <button id="wake-toggle" class="motion-toggle" type="button" aria-pressed="false">Wake: {{.Character.Name}}</button>
+      <button id="listen-toggle" class="motion-toggle" type="button" aria-pressed="false">Listen</button>
+      <button id="voice-toggle" class="motion-toggle" type="button" aria-pressed="true">Voice: On</button>
+      <button id="motion-toggle" class="motion-toggle" type="button">Pause motion</button>
+    </div>
+  </header>
+  {{end}}
 
   <main class="face-stage">
-    <div class="eye-cluster" aria-hidden="true">
-      <div class="eye secondary"></div>
-      <div class="eye"></div>
-      <div class="eye"></div>
-      <div class="eye secondary"></div>
+    <div id="face-trigger" class="face-trigger" role="button" tabindex="0" aria-label="Tap to listen" aria-pressed="{{if eq .Character.Expression "listening"}}true{{else}}false{{end}}">
+      {{template "robot-face" .}}
     </div>
+    {{if not .Kiosk}}
     <div id="reply-output" class="reply-box" role="status" aria-live="polite">{{index .Character.Prompts "greeting"}}</div>
+    {{end}}
   </main>
 
+  {{if not .Kiosk}}
   <form id="device-chat-form" class="prompt-bar" action="/admin/chat" method="POST" aria-label="Talk to {{.Character.Name}}">
     <label for="device-message" class="visually-hidden">Message</label>
     <input id="device-message" name="message" type="text" required enterkeyhint="send" placeholder="Ask {{.Character.Name}} anything...">
     <button type="submit">Ask</button>
   </form>
+  {{end}}
 
   <script>
     const deviceID = 'android-kiosk-' + (localStorage.getItem('jorogumo_device_id') || (() => {
@@ -185,71 +353,1553 @@
     const output = document.getElementById('reply-output');
     const charName = document.getElementById('char-name');
     const exprLabel = document.getElementById('expr-label');
+    const faceTrigger = document.getElementById('face-trigger');
+    const robotFace = document.getElementById('robot-face');
+    const robotFaceSvg = document.getElementById('robot-face-svg');
+    const motionToggle = document.getElementById('motion-toggle');
+    const voiceToggle = document.getElementById('voice-toggle');
+    const listenToggle = document.getElementById('listen-toggle');
+    const wakeToggle = document.getElementById('wake-toggle');
+
+    const nativeTTS = window.JorogumoNativeTTS && typeof window.JorogumoNativeTTS.speak === 'function'
+      ? window.JorogumoNativeTTS
+      : null;
+    const hasWebSpeech = !nativeTTS && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance === 'function';
+    const nativeSTT = window.JorogumoNativeSTT && typeof window.JorogumoNativeSTT.start === 'function'
+      ? window.JorogumoNativeSTT
+      : null;
+    const BrowserSpeechRecognition = !nativeSTT
+      ? (window.SpeechRecognition || window.webkitSpeechRecognition || null)
+      : null;
+    const hasSTT = Boolean(nativeSTT || BrowserSpeechRecognition);
+
+    let activeName = {{.Character.Name}};
+    let activeExpression = robotFace.dataset.expression || 'idle';
+    let serverExpression = activeExpression;
+    let serverSpeaking = {{if .Character.Speaking}}true{{else}}false{{end}};
+    let pendingReloadAfterRestart = false;
+    let lastLocalChangeAt = 0;
+
+    let serverStartedAt = {{.StartedAt.Format "2006-01-02T15:04:05.999999999Z07:00"}};
+    let lastSpokenID = {{.Speech.LatestID}};
+    let lastStopSeq = {{.Speech.StopSeq}};
+    let voiceConfig = {
+      enabled: {{if .Character.Voice.Enabled}}true{{else}}false{{end}},
+      engine: {{.Character.Voice.Engine}},
+      tts_voice: {{.Character.Voice.TTSVoice}},
+      rate: {{.Character.Voice.Rate}},
+      pitch: {{.Character.Voice.Pitch}},
+      lang: {{.Character.Voice.Lang}},
+      voice: {{.Character.Voice.Voice}},
+      fx: {{.Character.Voice.FX}}
+    };
+    let voiceMuted = false;
+    let browserAudioUnlocked = !hasWebSpeech || Boolean(navigator.userActivation && navigator.userActivation.hasBeenActive);
+    let speechQueue = [];
+    let activeUtterance = null;
+    let activeSegments = [];
+    let activeSegmentIndex = 0;
+    let activeSegmentToken = '';
+    let activeBrowserUtterance = null;
+    let activeAudio = null;
+    let preloadedAudio = null;
+    let preloadedAudioUrl = '';
+    let chordAudioCtx = null;
+    let speakDelayTimer = null;
+    let startWatchdogTimer = null;
+    let blockedUtterance = null;
+    let isSpeaking = false;
+    let isListening = false;
+    let activeBrowserRecognition = null;
+    let wakeBrowserRecognition = null;
+    const IDLE_RETURN_DELAY_MS = 7000;
+    let wakeResumeTimer = null;
+    let idleReturnTimer = null;
+    let wakeModeEnabled = Boolean(nativeSTT && typeof nativeSTT.configureWakeWord === 'function');
+    let lastWakeConfigKey = '';
+    let latestPartialTranscript = '';
+    let chatInFlight = false;
+    let availableVoices = [];
+    let sseConnected = false;
+
+    function clampFactor(value, fallback) {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n <= 0) return fallback;
+      return Math.min(2.0, Math.max(0.5, n));
+    }
+
+    function clearSpeechTimers() {
+      if (speakDelayTimer) {
+        clearTimeout(speakDelayTimer);
+        speakDelayTimer = null;
+      }
+      if (startWatchdogTimer) {
+        clearTimeout(startWatchdogTimer);
+        startWatchdogTimer = null;
+      }
+    }
+
+    function loadBrowserVoices() {
+      if (!hasWebSpeech) return;
+      try {
+        availableVoices = window.speechSynthesis.getVoices() || [];
+      } catch (_) {}
+    }
+
+    function collectDeviceVoices() {
+      if (nativeTTS && typeof nativeTTS.getVoicesJson === 'function') {
+        try {
+          const parsed = JSON.parse(nativeTTS.getVoicesJson() || '[]');
+          if (Array.isArray(parsed)) {
+            return parsed;
+          }
+        } catch (_) {}
+        return [];
+      }
+      if (hasWebSpeech) {
+        if (!availableVoices.length) loadBrowserVoices();
+        return availableVoices
+          .filter((v) => v && v.name)
+          .slice(0, 200)
+          .map((v) => ({
+            name: String(v.name),
+            lang: String(v.lang || ''),
+            local: Boolean(v.localService),
+            default: Boolean(v.default)
+          }));
+      }
+      return [];
+    }
+
+    if (hasWebSpeech) {
+      loadBrowserVoices();
+      window.speechSynthesis.addEventListener('voiceschanged', () => {
+        loadBrowserVoices();
+        sendHeartbeat();
+      });
+    }
+
+    function pickBrowserVoice(lang, preferredName) {
+      if (!availableVoices.length) loadBrowserVoices();
+      if (!availableVoices.length) return null;
+
+      const wantedName = (preferredName || '').trim().toLowerCase();
+      if (wantedName) {
+        const byName = availableVoices.find((v) => v.name && v.name.toLowerCase().includes(wantedName));
+        if (byName) return byName;
+      }
+
+      const wantedLang = (lang || 'en-US').trim().toLowerCase();
+      const prefix = wantedLang.split('-')[0];
+
+      // Prefer the OS default voice if it matches the requested language.
+      const defaultExact = availableVoices.find((v) => v.default && v.lang && v.lang.toLowerCase() === wantedLang);
+      if (defaultExact) return defaultExact;
+
+      const defaultPrefix = prefix
+        ? availableVoices.find((v) => v.default && v.lang && v.lang.toLowerCase().startsWith(prefix))
+        : null;
+      if (defaultPrefix) return defaultPrefix;
+
+      // Prefer a local OS voice over remote/network voices for low-latency reliable playback.
+      const localExact = availableVoices.find((v) => v.localService && v.lang && v.lang.toLowerCase() === wantedLang);
+      if (localExact) return localExact;
+
+      const exact = availableVoices.find((v) => v.lang && v.lang.toLowerCase() === wantedLang);
+      if (exact) return exact;
+
+      if (prefix) {
+        const localPartial = availableVoices.find((v) => v.localService && v.lang && v.lang.toLowerCase().startsWith(prefix));
+        if (localPartial) return localPartial;
+
+        const partial = availableVoices.find((v) => v.lang && v.lang.toLowerCase().startsWith(prefix));
+        if (partial) return partial;
+      }
+
+      // Fall back to the browser default voice instead of an arbitrary first entry.
+      return availableVoices.find((v) => v.default) || null;
+    }
+
+    function updateVoiceToggleUI() {
+      if (!voiceToggle) return;
+      voiceToggle.classList.remove('voice-attention');
+      if (!nativeTTS && !hasWebSpeech) {
+        voiceToggle.textContent = 'Voice: Unavailable';
+        voiceToggle.setAttribute('aria-pressed', 'false');
+        return;
+      }
+      if (blockedUtterance && !voiceMuted) {
+        voiceToggle.textContent = 'Click to enable voice';
+        voiceToggle.setAttribute('aria-pressed', 'false');
+        voiceToggle.classList.add('voice-attention');
+        return;
+      }
+      if (hasWebSpeech && !browserAudioUnlocked && !voiceMuted) {
+        voiceToggle.textContent = 'Enable browser voice';
+        voiceToggle.setAttribute('aria-pressed', 'false');
+        voiceToggle.classList.add('voice-attention');
+        return;
+      }
+      voiceToggle.textContent = voiceMuted ? 'Voice: Muted' : 'Voice: On';
+      voiceToggle.setAttribute('aria-pressed', voiceMuted ? 'false' : 'true');
+    }
+
+    function clearIdleReturnTimer() {
+      if (idleReturnTimer) {
+        clearTimeout(idleReturnTimer);
+        idleReturnTimer = null;
+      }
+    }
+
+    function scheduleIdleReturn(forceReset) {
+      if (isSpeaking || isListening || chatInFlight || activeExpression === 'idle') {
+        clearIdleReturnTimer();
+        return;
+      }
+      if (idleReturnTimer && !forceReset) {
+        return;
+      }
+      clearIdleReturnTimer();
+      idleReturnTimer = setTimeout(() => {
+        idleReturnTimer = null;
+        if (isSpeaking || isListening || chatInFlight || activeExpression === 'idle') {
+          return;
+        }
+        setFaceExpression('idle', activeName, false);
+        syncExpressionToServer('idle', false);
+      }, IDLE_RETURN_DELAY_MS);
+    }
+
+    function setFaceExpression(expression, name, speaking) {
+      if (name) activeName = name;
+      const expr = expression || 'idle';
+      const speakingFlag = typeof speaking === 'boolean' ? speaking : isSpeaking;
+      const prevSpeaking = robotFace.dataset.speaking === 'true';
+      const changed = expr !== activeExpression || speakingFlag !== prevSpeaking;
+      activeExpression = expr;
+      document.body.dataset.expression = expr;
+      robotFace.dataset.expression = expr;
+      robotFace.dataset.speaking = speakingFlag ? 'true' : 'false';
+      if (charName) charName.textContent = activeName;
+      if (exprLabel) exprLabel.textContent = speakingFlag && expr !== 'speaking' ? `${expr} · talking` : expr;
+      robotFaceSvg.setAttribute(
+        'aria-label',
+        `${activeName} facial expression: ${expr}${speakingFlag && expr !== 'speaking' ? ', talking' : ''}`
+      );
+      faceTrigger.setAttribute('aria-pressed', expr === 'listening' ? 'true' : 'false');
+      scheduleIdleReturn(changed);
+    }
+
+    async function syncExpressionToServer(expression, speaking) {
+      const nextExpr = expression && expression !== 'speaking' ? expression : serverExpression || 'idle';
+      const nextSpeaking = Boolean(speaking);
+      if (nextExpr === serverExpression && nextSpeaking === serverSpeaking) {
+        return;
+      }
+      lastLocalChangeAt = Date.now();
+      serverExpression = nextExpr;
+      serverSpeaking = nextSpeaking;
+      try {
+        await fetch('/admin/expression', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ expression: nextExpr, speaking: nextSpeaking })
+        });
+      } catch (_) {}
+    }
+
+    async function pushExpression(expression) {
+      lastLocalChangeAt = Date.now();
+      serverExpression = expression;
+      serverSpeaking = expression === 'speaking';
+      setFaceExpression(expression, activeName, serverSpeaking);
+      try {
+        await fetch('/admin/expression', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ expression, speaking: serverSpeaking })
+        });
+      } catch (_) {}
+    }
+
+    function restingExpressionFor(utterance) {
+      if (utterance && utterance.expression && utterance.expression !== 'speaking') {
+        return utterance.expression;
+      }
+      if (serverExpression && serverExpression !== 'speaking') {
+        return serverExpression;
+      }
+      return 'idle';
+    }
+
+    function buildSpeechSegments(item) {
+      const fallbackExpr = restingExpressionFor(item);
+      if (item && Array.isArray(item.segments) && item.segments.length > 0) {
+        const clean = item.segments
+          .map((seg) => ({
+            text: String(seg && seg.text ? seg.text : '').trim(),
+            expression: seg && seg.expression && seg.expression !== 'speaking' ? seg.expression : fallbackExpr,
+            audio_url: String(seg && seg.audio_url ? seg.audio_url : '').trim()
+          }))
+          .filter((seg) => seg.text.length > 0);
+        if (clean.length > 0) return clean;
+      }
+      const text = String(item && item.text ? item.text : '').trim();
+      return text ? [{ text, expression: fallbackExpr, audio_url: '' }] : [];
+    }
+
+    function clearPreloadedAudio() {
+      if (!preloadedAudio) return;
+      const el = preloadedAudio;
+      preloadedAudio = null;
+      preloadedAudioUrl = '';
+      try {
+        el.pause();
+        el.src = '';
+      } catch (_) {}
+    }
+
+    function preloadNextSegmentAudio(nextIndex) {
+      if (!activeSegments || nextIndex >= activeSegments.length) {
+        clearPreloadedAudio();
+        return;
+      }
+      const nextUrl = String(activeSegments[nextIndex] && activeSegments[nextIndex].audio_url || '').trim();
+      if (!nextUrl) {
+        clearPreloadedAudio();
+        return;
+      }
+      if (preloadedAudio && preloadedAudioUrl === nextUrl) {
+        return;
+      }
+      clearPreloadedAudio();
+      try {
+        const nextEl = new Audio(nextUrl);
+        nextEl.preload = 'auto';
+        nextEl.load();
+        preloadedAudio = nextEl;
+        preloadedAudioUrl = nextUrl;
+      } catch (_) {}
+    }
+
+    function stopActiveAudio(keepPreload) {
+      if (!keepPreload) {
+        clearPreloadedAudio();
+      }
+      if (!activeAudio) return;
+      const el = activeAudio;
+      activeAudio = null;
+      try {
+        el.onplaying = null;
+        el.ontimeupdate = null;
+        el.onended = null;
+        el.onerror = null;
+        el.pause();
+        el.src = '';
+      } catch (_) {}
+    }
+
+    function playLocalMusicalChord(text, volume, expression) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      try {
+        if (!chordAudioCtx) {
+          chordAudioCtx = new AudioCtx();
+        }
+        if (chordAudioCtx.state === 'suspended') {
+          chordAudioCtx.resume().catch(() => {});
+        }
+        const now = chordAudioCtx.currentTime;
+        const lower = String(text || '').trim().toLowerCase();
+        const expr = String(expression || '').trim().toLowerCase();
+        const isSad = expr === 'sad' || expr === 'sleepy' || expr === 'bored';
+        const isTense = expr === 'angry' || expr === 'scared' || expr === 'surprised';
+        const isWarm = expr === 'love' || expr === 'shy';
+        const isQuestion = expr === 'curious' || expr === 'confused' || lower.endsWith('?') || lower.includes('question?');
+        const isExcited = expr === 'excited' || expr === 'happy' || expr === 'laughing' || expr === 'proud' || lower.includes('!') || lower.includes('amaze') || lower.includes('happy');
+        const chords = isSad
+          ? [[220.0, 261.63, 329.63], [174.61, 220.0, 261.63]]
+          : isTense
+            ? [[293.66, 415.3, 587.33], [329.63, 493.88, 659.25]]
+            : isWarm
+              ? [[349.23, 440.0, 523.25], [349.23, 440.0, 523.25, 659.25]]
+              : isQuestion
+                ? [[293.66, 440.0, 587.33], [329.63, 493.88, 739.99]]
+                : isExcited
+                  ? [[261.63, 329.63, 392.0], [392.0, 493.88, 587.33], [523.25, 659.25, 783.99]]
+                  : [[220.0, 329.63, 554.37], [246.94, 369.99, 587.33]];
+        const gainAmt = Math.min(0.35, Math.max(0.05, Number(volume || 0.35) * 0.22));
+        chords.forEach((notes, idx) => {
+          const start = now + idx * 0.1;
+          notes.forEach((freq) => {
+            const osc = chordAudioCtx.createOscillator();
+            const g = chordAudioCtx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(freq, start);
+            g.gain.setValueAtTime(0.0001, start);
+            g.gain.linearRampToValueAtTime(gainAmt / notes.length, start + 0.01);
+            g.gain.exponentialRampToValueAtTime(0.0001, start + 0.15);
+            osc.connect(g);
+            g.connect(chordAudioCtx.destination);
+            osc.start(start);
+            osc.stop(start + 0.16);
+          });
+        });
+      } catch (_) {}
+    }
+
+    function matchBrowserWakeWord(transcript, characterName) {
+      const text = String(transcript || '').trim();
+      const rawName = String(characterName || '').trim();
+      if (!text || !rawName) return { matched: false, command: '' };
+      const normalized = rawName.replace(/\./g, '').toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim();
+      if (!normalized) return { matched: false, command: '' };
+      const aliases = [normalized];
+      if (normalized === 'rocky') aliases.push('rockie', 'roki');
+      if (normalized === 'tars') aliases.push('tarz', 'tarse');
+      if (normalized === 'jarvis') aliases.push('jarves', 'jarvus');
+      for (const alias of aliases) {
+        const escaped = alias.split(' ').filter(Boolean).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s.,\'-]+');
+        const re = new RegExp(`(?:^|[^\\p{L}\\p{N}])(${escaped})(?:$|[^\\p{L}\\p{N}])`, 'iu');
+        const m = re.exec(text);
+        if (!m) continue;
+        const endIdx = m.index + m[0].length;
+        const cmd = text.slice(endIdx).replace(/^[\s,.:;!?-]+/, '').trim();
+        return { matched: true, command: cmd };
+      }
+      return { matched: false, command: '' };
+    }
+
+    function stopBrowserWakeStandby() {
+      if (!wakeBrowserRecognition) return;
+      const rec = wakeBrowserRecognition;
+      wakeBrowserRecognition = null;
+      try {
+        rec.abort();
+      } catch (_) {}
+    }
+
+    function startBrowserWakeStandby() {
+      if (nativeSTT || !BrowserSpeechRecognition || !wakeModeEnabled) return;
+      if (isSpeaking || isListening || chatInFlight || wakeBrowserRecognition) return;
+      try {
+        const rec = new BrowserSpeechRecognition();
+        rec.lang = (voiceConfig.lang || 'en-US').trim() || 'en-US';
+        rec.interimResults = true;
+        rec.continuous = false;
+        rec.maxAlternatives = 2;
+        wakeBrowserRecognition = rec;
+        let triggered = false;
+        let finalCmd = '';
+
+        rec.onresult = (ev) => {
+          if (wakeBrowserRecognition !== rec) return;
+          let latest = '';
+          for (let i = 0; i < ev.results.length; i++) {
+            if (ev.results[i] && ev.results[i][0]) {
+              latest += String(ev.results[i][0].transcript || '') + ' ';
+            }
+          }
+          const m = matchBrowserWakeWord(latest, activeName);
+          if (m.matched) {
+            if (!triggered) {
+              triggered = true;
+              pushExpression('listening');
+              if (output) output.textContent = `Heard "${activeName}" — listening...`;
+            }
+            if (m.command) finalCmd = m.command;
+          }
+        };
+        rec.onerror = () => {
+          if (wakeBrowserRecognition === rec) wakeBrowserRecognition = null;
+        };
+        rec.onend = () => {
+          if (wakeBrowserRecognition !== rec) return;
+          wakeBrowserRecognition = null;
+          if (triggered) {
+            if (finalCmd) {
+              void submitMessageToBrain(finalCmd, true);
+            } else {
+              startListening();
+            }
+            return;
+          }
+          if (wakeModeEnabled && !isSpeaking && !isListening && !chatInFlight) {
+            wakeResumeTimer = setTimeout(startBrowserWakeStandby, 400);
+          }
+        };
+        rec.start();
+      } catch (_) {
+        wakeBrowserRecognition = null;
+      }
+    }
+
+    function updateWakeToggleUI() {
+      if (!wakeToggle) return;
+      wakeToggle.classList.remove('voice-attention');
+      if (!hasSTT) {
+        wakeToggle.textContent = 'Wake: Unavailable';
+        wakeToggle.setAttribute('aria-pressed', 'false');
+        return;
+      }
+      wakeToggle.textContent = wakeModeEnabled ? `Wake: ${activeName}` : `Wake: Off`;
+      wakeToggle.setAttribute('aria-pressed', wakeModeEnabled ? 'true' : 'false');
+      if (wakeModeEnabled) {
+        wakeToggle.classList.add('voice-attention');
+      }
+    }
+
+    function syncWakeWordConfig() {
+      const lang = (voiceConfig.lang || 'en-US').trim() || 'en-US';
+      const key = `${wakeModeEnabled}|${activeName}|${lang}`;
+      if (key === lastWakeConfigKey) return;
+      lastWakeConfigKey = key;
+      updateWakeToggleUI();
+
+      if (nativeSTT && typeof nativeSTT.configureWakeWord === 'function') {
+        try {
+          nativeSTT.configureWakeWord(Boolean(wakeModeEnabled), activeName, lang);
+        } catch (_) {}
+        return;
+      }
+
+      if (wakeModeEnabled) {
+        startBrowserWakeStandby();
+      } else {
+        stopBrowserWakeStandby();
+      }
+    }
+
+    function syncWakePauseState(immediate) {
+      if (wakeResumeTimer) {
+        clearTimeout(wakeResumeTimer);
+        wakeResumeTimer = null;
+      }
+      const shouldPause = Boolean(isSpeaking || chatInFlight);
+      if (nativeSTT && typeof nativeSTT.setWakePaused === 'function') {
+        if (shouldPause || immediate) {
+          try {
+            nativeSTT.setWakePaused(shouldPause);
+          } catch (_) {}
+        } else {
+          // Wait briefly after speaker playback ends so room echo does not self-trigger the wake word.
+          wakeResumeTimer = setTimeout(() => {
+            wakeResumeTimer = null;
+            if (!isSpeaking && !chatInFlight) {
+              try {
+                nativeSTT.setWakePaused(false);
+              } catch (_) {}
+            }
+          }, 450);
+        }
+        return;
+      }
+
+      if (shouldPause) {
+        stopBrowserWakeStandby();
+      } else if (wakeModeEnabled && !isListening) {
+        wakeResumeTimer = setTimeout(() => {
+          wakeResumeTimer = null;
+          startBrowserWakeStandby();
+        }, 450);
+      }
+    }
+
+    function finishUtterance(utteranceId) {
+      if (!activeUtterance || String(activeUtterance.id) !== String(utteranceId)) {
+        return;
+      }
+      clearSpeechTimers();
+      stopActiveAudio();
+      const finished = activeUtterance;
+      activeUtterance = null;
+      activeSegments = [];
+      activeSegmentIndex = 0;
+      activeSegmentToken = '';
+      activeBrowserUtterance = null;
+      isSpeaking = false;
+
+      if (speechQueue.length > 0) {
+        pumpSpeechQueue();
+        return;
+      }
+
+      const resting = restingExpressionFor(finished);
+      setFaceExpression(resting, activeName, false);
+      syncExpressionToServer(resting, false);
+      syncWakePauseState(false);
+      if (pendingReloadAfterRestart) {
+        pendingReloadAfterRestart = false;
+        window.location.reload();
+      }
+    }
+
+    function advanceSegment(token) {
+      if (!activeUtterance || activeSegmentToken !== String(token)) {
+        return;
+      }
+      clearSpeechTimers();
+      stopActiveAudio(true);
+      activeBrowserUtterance = null;
+
+      if (activeSegmentIndex + 1 < activeSegments.length) {
+        speakSegment(activeSegmentIndex + 1, false);
+        return;
+      }
+
+      clearPreloadedAudio();
+      finishUtterance(activeUtterance.id);
+    }
+
+    function cancelEngineSpeech() {
+      clearSpeechTimers();
+      stopActiveAudio();
+      activeBrowserUtterance = null;
+      if (nativeTTS && typeof nativeTTS.stop === 'function') {
+        try {
+          nativeTTS.stop();
+        } catch (_) {}
+        return false;
+      }
+      if (hasWebSpeech) {
+        try {
+          if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+            window.speechSynthesis.cancel();
+            return true;
+          }
+        } catch (_) {}
+      }
+      return false;
+    }
+
+    function stopSpeech(resetFace) {
+      speechQueue = [];
+      blockedUtterance = null;
+      const wasSpeaking = isSpeaking;
+      const previous = activeUtterance;
+      activeUtterance = null;
+      activeSegments = [];
+      activeSegmentIndex = 0;
+      activeSegmentToken = '';
+      isSpeaking = false;
+      cancelEngineSpeech();
+      updateVoiceToggleUI();
+      syncWakePauseState(false);
+      if (resetFace && wasSpeaking) {
+        const resting = restingExpressionFor(previous);
+        setFaceExpression(resting, activeName, false);
+        syncExpressionToServer(resting, false);
+      } else {
+        robotFace.dataset.speaking = 'false';
+        if (wasSpeaking) {
+          syncExpressionToServer(serverExpression || activeExpression || 'idle', false);
+        }
+      }
+    }
+
+    function handleAutoplayBlocked(item) {
+      clearSpeechTimers();
+      stopActiveAudio();
+      blockedUtterance = item;
+      browserAudioUnlocked = false;
+      activeUtterance = null;
+      activeSegments = [];
+      activeSegmentIndex = 0;
+      activeSegmentToken = '';
+      activeBrowserUtterance = null;
+      isSpeaking = false;
+      setFaceExpression(restingExpressionFor(item), activeName, false);
+      updateVoiceToggleUI();
+      syncWakePauseState(false);
+    }
+
+    function speakSegmentOnDevice(item, seg, index, token, segExpr, effectiveVoice, needsCancelDelay) {
+      if (effectiveVoice && effectiveVoice.fx && effectiveVoice.fx.musical_chords) {
+        playLocalMusicalChord(seg.text, effectiveVoice.fx.chord_volume, segExpr);
+      }
+
+      const rate = clampFactor(effectiveVoice.rate, 1.0);
+      const pitch = clampFactor(effectiveVoice.pitch, 1.0);
+      const lang = (effectiveVoice.lang || 'en-US').trim() || 'en-US';
+      const voiceName = (effectiveVoice.voice || '').trim();
+
+      if (nativeTTS) {
+        try {
+          if (typeof nativeTTS.speakWithVoice === 'function') {
+            nativeTTS.speakWithVoice(token, seg.text, rate, pitch, lang, voiceName, Boolean(index === 0 && item.interrupt));
+          } else {
+            nativeTTS.speak(token, seg.text, rate, pitch, lang, Boolean(index === 0 && item.interrupt));
+          }
+        } catch (_) {
+          advanceSegment(token);
+        }
+        return;
+      }
+
+      if (!hasWebSpeech) {
+        advanceSegment(token);
+        return;
+      }
+
+      const startBrowserSpeak = () => {
+        if (!activeUtterance || activeSegmentToken !== token) {
+          return;
+        }
+        try {
+          let started = false;
+          const u = new SpeechSynthesisUtterance(seg.text);
+          u.rate = rate;
+          u.pitch = pitch;
+          u.lang = lang;
+          const matched = pickBrowserVoice(lang, voiceName);
+          if (matched) {
+            u.voice = matched;
+          }
+          u.onstart = () => {
+            started = true;
+            clearSpeechTimers();
+            browserAudioUnlocked = true;
+            if (activeUtterance && activeSegmentToken === token) {
+              blockedUtterance = null;
+              updateVoiceToggleUI();
+              setFaceExpression(segExpr, activeName, true);
+            }
+          };
+          u.onend = () => advanceSegment(token);
+          u.onerror = (ev) => {
+            const err = ev && ev.error ? ev.error : '';
+            if (err === 'not-allowed') {
+              handleAutoplayBlocked(item);
+              return;
+            }
+            if ((err === 'interrupted' || err === 'canceled') && (!activeUtterance || activeSegmentToken !== token)) {
+              return;
+            }
+            advanceSegment(token);
+          };
+
+          // Hold a strong reference so Chrome/Safari does not garbage-collect the utterance before onend.
+          activeBrowserUtterance = u;
+          if (window.speechSynthesis.paused) {
+            window.speechSynthesis.resume();
+          }
+          window.speechSynthesis.speak(u);
+
+          // Detect silent autoplay blocks in browsers that drop speak() without firing onerror.
+          startWatchdogTimer = setTimeout(() => {
+            if (!started && activeUtterance && activeSegmentToken === token && !window.speechSynthesis.speaking) {
+              handleAutoplayBlocked(item);
+            }
+          }, 900);
+        } catch (_) {
+          advanceSegment(token);
+        }
+      };
+
+      const cancelled = needsCancelDelay || (index === 0 && cancelEngineSpeech());
+      if (cancelled) {
+        // Chrome/Safari can silently drop speak() if called synchronously right after cancel().
+        speakDelayTimer = setTimeout(startBrowserSpeak, 60);
+      } else {
+        startBrowserSpeak();
+      }
+    }
+
+    function speakSegment(index, needsCancelDelay) {
+      if (!activeUtterance || index < 0 || index >= activeSegments.length) {
+        return;
+      }
+
+      const item = activeUtterance;
+      const seg = activeSegments[index];
+      const token = `${item.id}:${index}`;
+      const segExpr = seg.expression || restingExpressionFor(item);
+
+      activeSegmentIndex = index;
+      activeSegmentToken = token;
+      setFaceExpression(segExpr, activeName, true);
+      syncExpressionToServer(segExpr, true);
+
+      const effectiveVoice = (item && item.voice) ? item.voice : voiceConfig;
+
+      // Prefer Brain-synthesized neural TTS WAV clip (with FX DSP already applied) when attached.
+      if (seg.audio_url) {
+        let audio = null;
+        if (preloadedAudio && preloadedAudioUrl === seg.audio_url) {
+          audio = preloadedAudio;
+          preloadedAudio = null;
+          preloadedAudioUrl = '';
+          stopActiveAudio(true);
+        } else {
+          stopActiveAudio(false);
+          audio = new Audio(seg.audio_url);
+          audio.preload = 'auto';
+        }
+        activeAudio = audio;
+        preloadNextSegmentAudio(index + 1);
+
+        audio.onplaying = () => {
+          browserAudioUnlocked = true;
+          if (activeUtterance && activeSegmentToken === token) {
+            blockedUtterance = null;
+            updateVoiceToggleUI();
+            setFaceExpression(segExpr, activeName, true);
+          }
+        };
+        audio.onended = () => {
+          if (activeAudio === audio) activeAudio = null;
+          advanceSegment(token);
+        };
+        audio.onerror = () => {
+          if (activeAudio === audio) activeAudio = null;
+          if (activeUtterance && activeSegmentToken === token) {
+            speakSegmentOnDevice(item, seg, index, token, segExpr, effectiveVoice, false);
+          }
+        };
+
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.catch === 'function') {
+          playPromise.catch((err) => {
+            if (activeAudio === audio) activeAudio = null;
+            if (!activeUtterance || activeSegmentToken !== token) return;
+            if (err && err.name === 'NotAllowedError') {
+              handleAutoplayBlocked(item);
+              return;
+            }
+            speakSegmentOnDevice(item, seg, index, token, segExpr, effectiveVoice, false);
+          });
+        }
+        return;
+      }
+
+      speakSegmentOnDevice(item, seg, index, token, segExpr, effectiveVoice, needsCancelDelay);
+    }
+
+    function playContinuousUtteranceAudio(item, segments) {
+      const token = `${item.id}:full`;
+      activeSegmentIndex = 0;
+      activeSegmentToken = token;
+
+      // Precompute proportional expression switch thresholds by segment character length.
+      const weights = segments.map((s) => Math.max(1, String(s.text || '').length));
+      const totalWeight = weights.reduce((acc, w) => acc + w, 0) || 1;
+      const thresholds = [];
+      let running = 0;
+      for (let i = 0; i < segments.length; i++) {
+        running += weights[i];
+        thresholds.push(running / totalWeight);
+      }
+
+      let currentCueIndex = 0;
+      const applyCue = (idx) => {
+        const seg = segments[idx] || segments[0];
+        const expr = (seg && seg.expression) ? seg.expression : restingExpressionFor(item);
+        setFaceExpression(expr, activeName, true);
+        syncExpressionToServer(expr, true);
+      };
+
+      applyCue(0);
+      stopActiveAudio(false);
+
+      const audio = new Audio(item.audio_url);
+      audio.preload = 'auto';
+      activeAudio = audio;
+
+      audio.onplaying = () => {
+        browserAudioUnlocked = true;
+        if (activeUtterance && activeSegmentToken === token) {
+          blockedUtterance = null;
+          updateVoiceToggleUI();
+          applyCue(currentCueIndex);
+        }
+      };
+      audio.ontimeupdate = () => {
+        if (!activeUtterance || activeSegmentToken !== token || segments.length <= 1) return;
+        const dur = audio.duration;
+        if (!Number.isFinite(dur) || dur <= 0) return;
+        const progress = Math.min(1, Math.max(0, audio.currentTime / dur));
+        let targetIdx = segments.length - 1;
+        for (let i = 0; i < thresholds.length; i++) {
+          if (progress <= thresholds[i]) {
+            targetIdx = i;
+            break;
+          }
+        }
+        if (targetIdx !== currentCueIndex) {
+          currentCueIndex = targetIdx;
+          applyCue(currentCueIndex);
+        }
+      };
+      audio.onended = () => {
+        if (activeAudio === audio) activeAudio = null;
+        finishUtterance(item.id);
+      };
+      audio.onerror = () => {
+        if (activeAudio === audio) activeAudio = null;
+        if (activeUtterance && activeSegmentToken === token) {
+          speakSegment(0, false);
+        }
+      };
+
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch((err) => {
+          if (activeAudio === audio) activeAudio = null;
+          if (!activeUtterance || activeSegmentToken !== token) return;
+          if (err && err.name === 'NotAllowedError') {
+            handleAutoplayBlocked(item);
+            return;
+          }
+          speakSegment(0, false);
+        });
+      }
+    }
+
+    function speakItem(item, needsCancelDelay) {
+      if (output && item.text) {
+        output.textContent = item.text;
+      }
+
+      const segments = buildSpeechSegments(item);
+      const hasContinuousClip = Boolean(item && item.audio_url);
+      const hasAudioClip = hasContinuousClip || segments.some((s) => Boolean(s.audio_url));
+      if (segments.length === 0 || voiceMuted || (!hasAudioClip && !nativeTTS && !hasWebSpeech)) {
+        setFaceExpression(restingExpressionFor(item), activeName, false);
+        if (speechQueue.length > 0) {
+          pumpSpeechQueue();
+        }
+        return;
+      }
+
+      activeUtterance = item;
+      activeSegments = segments;
+      activeSegmentIndex = 0;
+      activeSegmentToken = '';
+      isSpeaking = true;
+      blockedUtterance = null;
+      updateVoiceToggleUI();
+      syncWakePauseState(true);
+
+      if (hasContinuousClip) {
+        playContinuousUtteranceAudio(item, segments);
+        return;
+      }
+
+      speakSegment(0, needsCancelDelay);
+    }
+
+    function pumpSpeechQueue(needsCancelDelay) {
+      if (isSpeaking || speechQueue.length === 0) return;
+      const next = speechQueue.shift();
+      speakItem(next, Boolean(needsCancelDelay));
+    }
+
+    function enqueueSpeechItem(item) {
+      if (!item || !item.text) return;
+      if (isListening) {
+        cancelListening(false);
+      }
+      if (item.interrupt) {
+        speechQueue = [item];
+        activeUtterance = null;
+        activeSegments = [];
+        activeSegmentIndex = 0;
+        activeSegmentToken = '';
+        isSpeaking = false;
+        const cancelled = cancelEngineSpeech();
+        pumpSpeechQueue(cancelled);
+      } else {
+        speechQueue.push(item);
+        pumpSpeechQueue(false);
+      }
+    }
+
+    function unlockBrowserAudio() {
+      if (!hasWebSpeech) return;
+      browserAudioUnlocked = true;
+      if (blockedUtterance && !voiceMuted) {
+        const item = blockedUtterance;
+        blockedUtterance = null;
+        updateVoiceToggleUI();
+        speakItem(item, false);
+        return;
+      }
+      updateVoiceToggleUI();
+    }
+
+    window.__jorogumoNativeTtsEvent = function(eventType, utteranceId) {
+      if (eventType === 'voices_ready') {
+        sendHeartbeat();
+        return;
+      }
+      const token = String(utteranceId);
+      if (eventType === 'start') {
+        if (activeUtterance && activeSegmentToken === token) {
+          const seg = activeSegments[activeSegmentIndex];
+          const segExpr = (seg && seg.expression) || restingExpressionFor(activeUtterance);
+          setFaceExpression(segExpr, activeName, true);
+        }
+        return;
+      }
+      if (eventType === 'done' || eventType === 'error' || eventType === 'stop') {
+        advanceSegment(token);
+      }
+    };
+
+    function applySnapshot(snap, startedAt) {
+      if (!snap || !snap.character) return;
+      if (snap.started_at && snap.started_at !== serverStartedAt) {
+        // Brain restarted. If no speech is waiting yet, reload immediately so the kiosk picks up UI updates;
+        // otherwise speak the waiting utterance first and reload right after it finishes.
+        const latestAfterRestart = snap.speech ? Number(snap.speech.latest_id || 0) : 0;
+        if (latestAfterRestart === 0 && !isSpeaking) {
+          window.location.reload();
+          return;
+        }
+        pendingReloadAfterRestart = true;
+        serverStartedAt = snap.started_at;
+        lastSpokenID = 0;
+        lastStopSeq = 0;
+      }
+
+      const ch = snap.character;
+      const nameChanged = ch.name && ch.name !== activeName;
+      activeName = ch.name || activeName;
+      if (nameChanged) {
+        document.title = `${activeName} — Device Face`;
+        if (input) input.placeholder = `Ask ${activeName} anything...`;
+        if (form) form.setAttribute('aria-label', `Talk to ${activeName}`);
+        if (output && ch.prompts && ch.prompts.greeting && !isSpeaking && !isListening && !chatInFlight) {
+          output.textContent = ch.prompts.greeting;
+        }
+      }
+      if (ch.voice) {
+        voiceConfig = {
+          enabled: Boolean(ch.voice.enabled),
+          engine: ch.voice.engine || 'device',
+          tts_voice: ch.voice.tts_voice || '',
+          rate: clampFactor(ch.voice.rate, 1.0),
+          pitch: clampFactor(ch.voice.pitch, 1.0),
+          lang: ch.voice.lang || 'en-US',
+          voice: ch.voice.voice || '',
+          fx: ch.voice.fx || null
+        };
+      }
+      syncWakeWordConfig();
+
+      if (lastLocalChangeAt <= startedAt) {
+        serverExpression = ch.expression || 'idle';
+        serverSpeaking = Boolean(ch.speaking);
+      }
+
+      let latestUtteranceForOtherDevice = false;
+
+      if (snap.speech) {
+        const latestID = Number(snap.speech.latest_id || 0);
+        if (latestID < lastSpokenID) {
+          lastSpokenID = 0;
+          lastStopSeq = 0;
+        }
+        const utterances = Array.isArray(snap.speech.utterances) ? snap.speech.utterances : [];
+        if (utterances.length > 0) {
+          const latest = utterances[utterances.length - 1];
+          const latestTarget = (latest.target_device_id || '').trim();
+          if (latestTarget && latestTarget.toLowerCase() !== 'all' && latestTarget !== deviceID) {
+            latestUtteranceForOtherDevice = true;
+          }
+        }
+        const stopSeq = Number(snap.speech.stop_seq || 0);
+        if (stopSeq > lastStopSeq) {
+          lastStopSeq = stopSeq;
+          lastSpokenID = Math.max(lastSpokenID, latestID);
+          stopSpeech(true);
+        } else if (utterances.length > 0) {
+          const fresh = utterances
+            .filter((u) => Number(u.id || 0) > lastSpokenID)
+            .sort((a, b) => Number(a.id) - Number(b.id));
+          for (const u of fresh) {
+            lastSpokenID = Number(u.id);
+            const target = (u.target_device_id || '').trim();
+            if (target && target.toLowerCase() !== 'all' && target !== deviceID) {
+              continue;
+            }
+            enqueueSpeechItem(u);
+          }
+        }
+      }
+
+      if (!isSpeaking && !isListening && !chatInFlight && lastLocalChangeAt <= startedAt) {
+        const displayExpression =
+          serverExpression === 'speaking' && latestUtteranceForOtherDevice ? 'idle' : serverExpression;
+        const displaySpeaking = !latestUtteranceForOtherDevice && (serverSpeaking || displayExpression === 'speaking');
+        setFaceExpression(displayExpression, activeName, displaySpeaking);
+      } else if (charName) {
+        charName.textContent = activeName;
+      }
+    }
+
+    function updateListenToggleUI() {
+      if (!listenToggle) return;
+      listenToggle.classList.remove('voice-attention');
+      if (!hasSTT) {
+        listenToggle.textContent = 'Listen: Unavailable';
+        listenToggle.setAttribute('aria-pressed', 'false');
+        return;
+      }
+      listenToggle.textContent = 'Listen';
+      listenToggle.setAttribute('aria-pressed', isListening ? 'true' : 'false');
+      if (isListening) {
+        listenToggle.classList.add('voice-attention');
+      }
+    }
+
+    function finishListeningState(resetToIdle) {
+      isListening = false;
+      activeBrowserRecognition = null;
+      latestPartialTranscript = '';
+      updateListenToggleUI();
+      if (resetToIdle && !isSpeaking && !chatInFlight) {
+        pushExpression('idle');
+      }
+      if (!isSpeaking && !chatInFlight) {
+        syncWakePauseState(false);
+      }
+    }
+
+    function cancelListening(resetToIdle) {
+      if (!isListening && !activeBrowserRecognition) {
+        return;
+      }
+      isListening = false;
+      latestPartialTranscript = '';
+      if (nativeSTT && typeof nativeSTT.cancel === 'function') {
+        try {
+          nativeSTT.cancel();
+        } catch (_) {}
+      }
+      if (activeBrowserRecognition) {
+        const rec = activeBrowserRecognition;
+        activeBrowserRecognition = null;
+        try {
+          rec.abort();
+        } catch (_) {}
+      }
+      updateListenToggleUI();
+      if (resetToIdle && !isSpeaking && !chatInFlight) {
+        pushExpression('idle');
+      }
+    }
+
+    function stopListening() {
+      if (!isListening) return;
+      if (nativeSTT && typeof nativeSTT.stop === 'function') {
+        try {
+          nativeSTT.stop();
+        } catch (_) {
+          finishListeningState(true);
+        }
+        return;
+      }
+      if (activeBrowserRecognition) {
+        try {
+          activeBrowserRecognition.stop();
+        } catch (_) {
+          finishListeningState(true);
+        }
+        return;
+      }
+      finishListeningState(true);
+    }
+
+    async function submitMessageToBrain(message, fromVoice) {
+      const trimmed = String(message || '').trim();
+      if (!trimmed) {
+        if (!isSpeaking && !isListening) {
+          pushExpression('idle');
+        }
+        return false;
+      }
+
+      chatInFlight = true;
+      syncWakePauseState(true);
+      lastLocalChangeAt = Date.now();
+      setFaceExpression('thinking', activeName, false);
+      if (output) {
+        output.textContent = fromVoice ? `Heard: "${trimmed}"...` : '...';
+      }
+
+      try {
+        const res = await fetch('/admin/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            device_id: deviceID,
+            target_device_id: deviceID,
+            message: trimmed
+          })
+        });
+
+        if (res.ok) {
+          const payload = await res.json();
+          if (output && payload && payload.data && payload.data.reply) {
+            output.textContent = payload.data.reply;
+          }
+          if (!isSpeaking && !isListening && payload && payload.data && payload.data.expression) {
+            setFaceExpression(payload.data.expression, activeName, false);
+          }
+          syncState();
+          return true;
+        }
+        if (output) output.textContent = 'Connection error.';
+        setFaceExpression('sad', activeName, false);
+        return false;
+      } catch (_) {
+        if (output) output.textContent = 'Connection error.';
+        setFaceExpression('sad', activeName, false);
+        return false;
+      } finally {
+        chatInFlight = false;
+        if (!isSpeaking && !isListening) {
+          syncWakePauseState(false);
+        }
+      }
+    }
+
+    function startListening() {
+      if (chatInFlight) return;
+      stopBrowserWakeStandby();
+      if (isSpeaking) {
+        stopSpeech(false);
+      }
+      if (!hasSTT) {
+        if (output) {
+          output.textContent = 'Voice listening is not supported in this browser — type below.';
+        }
+        const next = activeExpression === 'listening' ? 'idle' : 'listening';
+        pushExpression(next);
+        return;
+      }
+
+      isListening = true;
+      latestPartialTranscript = '';
+      updateListenToggleUI();
+      pushExpression('listening');
+      if (output) {
+        output.textContent = 'Listening...';
+      }
+
+      const lang = (voiceConfig.lang || 'en-US').trim() || 'en-US';
+
+      if (nativeSTT) {
+        try {
+          nativeSTT.start(lang);
+        } catch (_) {
+          finishListeningState(true);
+        }
+        return;
+      }
+
+      try {
+        const rec = new BrowserSpeechRecognition();
+        rec.lang = lang;
+        rec.interimResults = true;
+        rec.continuous = false;
+        rec.maxAlternatives = 1;
+
+        let finalTranscript = '';
+        let handled = false;
+        activeBrowserRecognition = rec;
+
+        rec.onresult = (ev) => {
+          if (activeBrowserRecognition !== rec) return;
+          let interim = '';
+          let combinedFinal = '';
+          for (let i = 0; i < ev.results.length; i++) {
+            const res = ev.results[i];
+            if (!res || !res[0]) continue;
+            const text = String(res[0].transcript || '');
+            if (res.isFinal) {
+              combinedFinal += text;
+            } else {
+              interim += text;
+            }
+          }
+          if (combinedFinal.trim()) {
+            finalTranscript = combinedFinal.trim();
+          }
+          const live = (finalTranscript || interim).trim();
+          if (live) {
+            latestPartialTranscript = live;
+            if (output) {
+              output.textContent = `Listening: "${live}"`;
+            }
+          }
+        };
+
+        rec.onerror = (ev) => {
+          if (activeBrowserRecognition !== rec) return;
+          handled = true;
+          const errCode = ev && ev.error ? String(ev.error) : '';
+          if (output && (errCode === 'not-allowed' || errCode === 'service-not-allowed')) {
+            output.textContent = 'Microphone permission is required to listen.';
+          } else if (output && errCode === 'no-speech') {
+            output.textContent = 'Did not hear anything. Tap to try again.';
+          }
+          finishListeningState(true);
+        };
+
+        rec.onend = () => {
+          if (activeBrowserRecognition !== rec) return;
+          const heard = (finalTranscript || latestPartialTranscript).trim();
+          activeBrowserRecognition = null;
+          isListening = false;
+          latestPartialTranscript = '';
+          updateListenToggleUI();
+          if (handled) return;
+          if (heard) {
+            void submitMessageToBrain(heard, true);
+          } else if (!isSpeaking && !chatInFlight) {
+            pushExpression('idle');
+          }
+        };
+
+        rec.start();
+      } catch (_) {
+        finishListeningState(true);
+      }
+    }
+
+    window.__jorogumoNativeSttEvent = function(eventType, payload) {
+      const text = String(payload || '').trim();
+      if (eventType === 'wake') {
+        if (isSpeaking) {
+          stopSpeech(false);
+        }
+        isListening = true;
+        latestPartialTranscript = '';
+        updateListenToggleUI();
+        pushExpression('listening');
+        if (output) {
+          output.textContent = `Heard "${activeName}" — listening...`;
+        }
+        return;
+      }
+      if (eventType === 'ready' || eventType === 'speech_start') {
+        if (isListening) {
+          setFaceExpression('listening', activeName, false);
+        }
+        return;
+      }
+      if (eventType === 'partial') {
+        if (isListening && text) {
+          latestPartialTranscript = text;
+          if (output) {
+            output.textContent = `Listening: "${text}"`;
+          }
+        }
+        return;
+      }
+      if (eventType === 'result') {
+        const heard = text || latestPartialTranscript;
+        isListening = false;
+        latestPartialTranscript = '';
+        updateListenToggleUI();
+        if (heard) {
+          void submitMessageToBrain(heard, true);
+        } else if (!isSpeaking && !chatInFlight) {
+          pushExpression('idle');
+        }
+        return;
+      }
+      if (eventType === 'error') {
+        if (output) {
+          if (text === 'permission_denied') {
+            output.textContent = 'Microphone permission is required to listen.';
+          } else if (text === 'unavailable') {
+            output.textContent = 'Speech recognition is unavailable on this device.';
+          } else if (text === 'no_match' || text === 'speech_timeout') {
+            output.textContent = 'Did not hear anything. Tap to try again.';
+          }
+        }
+        finishListeningState(true);
+        return;
+      }
+      if (eventType === 'end') {
+        finishListeningState(true);
+      }
+    };
+
+    function handleListenTap() {
+      if (blockedUtterance) {
+        unlockBrowserAudio();
+        return;
+      }
+      if (hasWebSpeech && !browserAudioUnlocked) {
+        unlockBrowserAudio();
+      }
+      if (isListening) {
+        stopListening();
+        return;
+      }
+      startListening();
+    }
+
+    faceTrigger.addEventListener('click', handleListenTap);
+    faceTrigger.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        handleListenTap();
+      }
+    });
+
+    if (listenToggle) {
+      listenToggle.addEventListener('click', handleListenTap);
+    }
+
+    if (wakeToggle) {
+      wakeToggle.addEventListener('click', () => {
+        if (!hasSTT) return;
+        wakeModeEnabled = !wakeModeEnabled;
+        lastWakeConfigKey = '';
+        syncWakeWordConfig();
+      });
+    }
+
+    if (voiceToggle) {
+      voiceToggle.addEventListener('click', () => {
+        if ((blockedUtterance || (hasWebSpeech && !browserAudioUnlocked)) && !voiceMuted) {
+          unlockBrowserAudio();
+          return;
+        }
+        voiceMuted = !voiceMuted;
+        if (voiceMuted) {
+          stopSpeech(true);
+        } else if (hasWebSpeech) {
+          browserAudioUnlocked = true;
+        }
+        updateVoiceToggleUI();
+      });
+    }
+
+    document.addEventListener('pointerdown', () => {
+      if (hasWebSpeech && (!browserAudioUnlocked || blockedUtterance) && !voiceMuted) {
+        unlockBrowserAudio();
+      }
+    });
+
+    document.addEventListener('keydown', () => {
+      if (hasWebSpeech && (!browserAudioUnlocked || blockedUtterance) && !voiceMuted) {
+        unlockBrowserAudio();
+      }
+    });
+
+    if (motionToggle) {
+      motionToggle.addEventListener('click', () => {
+        const paused = robotFace.dataset.paused === 'true';
+        robotFace.dataset.paused = paused ? 'false' : 'true';
+        motionToggle.textContent = paused ? 'Pause motion' : 'Play motion';
+      });
+    }
 
     async function sendHeartbeat() {
       try {
+        const voices = collectDeviceVoices();
+        const payload = {
+          id: deviceID,
+          name: document.body.dataset.kiosk === 'true' ? 'Android Face Kiosk' : 'Browser Device Face',
+          type: document.body.dataset.kiosk === 'true' ? 'android' : 'browser',
+          status: 'online',
+          capabilities: ['display', 'audio_in', 'audio_out']
+        };
+        if (voices.length > 0) {
+          payload.voices = voices;
+        }
         await fetch('/admin/heartbeat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            id: deviceID,
-            name: 'Android Face Kiosk',
-            type: 'android',
-            status: 'online',
-            capabilities: ['display', 'audio_in', 'audio_out']
-          })
+          body: JSON.stringify(payload)
         });
       } catch (_) {}
     }
 
     async function syncState() {
+      const startedAt = Date.now();
       try {
-        const res = await fetch('/admin/snapshot', { headers: { Accept: 'application/json' } });
+        const res = await fetch(`/admin/snapshot?device_id=${encodeURIComponent(deviceID)}`, {
+          headers: { Accept: 'application/json' }
+        });
         if (!res.ok) return;
         const payload = await res.json();
-        const ch = payload.data.character;
-        charName.textContent = ch.name;
-        exprLabel.textContent = ch.expression;
-        document.body.dataset.expression = ch.expression;
+        applySnapshot(payload.data, startedAt);
       } catch (_) {}
     }
 
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const message = input.value.trim();
-      if (!message) return;
+    let eventSource = null;
+    let sseReconnectTimer = null;
 
-      document.body.dataset.expression = 'thinking';
-      exprLabel.textContent = 'thinking';
-      output.textContent = '...';
+    function connectEventStream() {
+      if (typeof EventSource !== 'function') return;
+      if (eventSource) {
+        try {
+          eventSource.close();
+        } catch (_) {}
+      }
+      const es = new EventSource(`/admin/events?device_id=${encodeURIComponent(deviceID)}`);
+      eventSource = es;
+      es.addEventListener('open', () => {
+        sseConnected = true;
+      });
+      es.addEventListener('error', () => {
+        sseConnected = false;
+        if (es.readyState === EventSource.CLOSED && !sseReconnectTimer) {
+          sseReconnectTimer = setTimeout(() => {
+            sseReconnectTimer = null;
+            connectEventStream();
+          }, 2000);
+        }
+      });
+      es.addEventListener('snapshot', (ev) => {
+        try {
+          applySnapshot(JSON.parse(ev.data), Date.now());
+        } catch (_) {}
+      });
+    }
 
-      const res = await fetch('/admin/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ device_id: deviceID, message })
+    if (form && input && output) {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const message = input.value.trim();
+        if (!message) return;
+        if (isListening) {
+          cancelListening(false);
+        }
+        const ok = await submitMessageToBrain(message, false);
+        if (ok) {
+          input.value = '';
+        }
       });
 
-      if (res.ok) {
-        const payload = await res.json();
-        output.textContent = payload.data.reply;
-        document.body.dataset.expression = payload.data.expression;
-        exprLabel.textContent = payload.data.expression;
-        input.value = '';
-      } else {
-        output.textContent = 'Connection error.';
-        document.body.dataset.expression = 'idle';
-      }
-    });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && e.isComposing) {
+          e.preventDefault();
+        }
+      });
+    }
 
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && e.isComposing) {
-        e.preventDefault();
-      }
-    });
-
+    setFaceExpression(activeExpression, activeName);
+    updateVoiceToggleUI();
+    updateListenToggleUI();
+    updateWakeToggleUI();
+    syncWakeWordConfig();
+    connectEventStream();
     sendHeartbeat();
     setInterval(sendHeartbeat, 15000);
-    setInterval(syncState, 3000);
+    setInterval(() => {
+      if (!sseConnected) {
+        syncState();
+      }
+    }, 1000);
+    setInterval(syncState, 5000);
   </script>
 </body>
 </html>

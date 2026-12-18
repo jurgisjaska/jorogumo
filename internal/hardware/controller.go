@@ -3,19 +3,47 @@ package hardware
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"sync"
 )
 
 const (
+	// Activity states
 	ExpressionIdle      = "idle"
 	ExpressionListening = "listening"
 	ExpressionThinking  = "thinking"
 	ExpressionSpeaking  = "speaking"
+
+	// Emotions
 	ExpressionHappy     = "happy"
+	ExpressionExcited   = "excited"
+	ExpressionLaughing  = "laughing"
+	ExpressionLove      = "love"
+	ExpressionPlayful   = "playful"
+	ExpressionProud     = "proud"
+	ExpressionShy       = "shy"
 	ExpressionCurious   = "curious"
+	ExpressionSkeptical = "skeptical"
+	ExpressionConfused  = "confused"
+	ExpressionBored     = "bored"
+	ExpressionSleepy    = "sleepy"
+	ExpressionSurprised = "surprised"
+	ExpressionScared    = "scared"
+	ExpressionSad       = "sad"
+	ExpressionAngry     = "angry"
+
+	ExpressionCategoryEmotion = "emotion"
+	ExpressionCategoryState   = "state"
 )
 
 type (
+	// ExpressionInfo describes a supported facial expression or activity state.
+	ExpressionInfo struct {
+		ID       string `json:"id"`
+		Label    string `json:"label"`
+		Category string `json:"category"`
+	}
+
 	// Capabilities describes what a physical device (Android phone vs Raspberry Pi robot) supports.
 	Capabilities struct {
 		Display  bool `json:"display"`
@@ -57,6 +85,67 @@ type (
 	}
 )
 
+var supportedExpressions = []ExpressionInfo{
+	{ID: ExpressionHappy, Label: "Happy", Category: ExpressionCategoryEmotion},
+	{ID: ExpressionExcited, Label: "Excited", Category: ExpressionCategoryEmotion},
+	{ID: ExpressionLaughing, Label: "Laughing", Category: ExpressionCategoryEmotion},
+	{ID: ExpressionLove, Label: "Love", Category: ExpressionCategoryEmotion},
+	{ID: ExpressionPlayful, Label: "Playful", Category: ExpressionCategoryEmotion},
+	{ID: ExpressionProud, Label: "Proud", Category: ExpressionCategoryEmotion},
+	{ID: ExpressionShy, Label: "Shy", Category: ExpressionCategoryEmotion},
+	{ID: ExpressionCurious, Label: "Curious", Category: ExpressionCategoryEmotion},
+	{ID: ExpressionSkeptical, Label: "Skeptical", Category: ExpressionCategoryEmotion},
+	{ID: ExpressionConfused, Label: "Confused", Category: ExpressionCategoryEmotion},
+	{ID: ExpressionBored, Label: "Bored", Category: ExpressionCategoryEmotion},
+	{ID: ExpressionSleepy, Label: "Sleepy", Category: ExpressionCategoryEmotion},
+	{ID: ExpressionSurprised, Label: "Surprised", Category: ExpressionCategoryEmotion},
+	{ID: ExpressionScared, Label: "Scared", Category: ExpressionCategoryEmotion},
+	{ID: ExpressionSad, Label: "Sad", Category: ExpressionCategoryEmotion},
+	{ID: ExpressionAngry, Label: "Angry", Category: ExpressionCategoryEmotion},
+	{ID: ExpressionIdle, Label: "Idle", Category: ExpressionCategoryState},
+	{ID: ExpressionListening, Label: "Listening", Category: ExpressionCategoryState},
+	{ID: ExpressionThinking, Label: "Thinking", Category: ExpressionCategoryState},
+	{ID: ExpressionSpeaking, Label: "Speaking", Category: ExpressionCategoryState},
+}
+
+// SupportedExpressions returns a copy of all supported emotions and activity states.
+func SupportedExpressions() []ExpressionInfo {
+	out := make([]ExpressionInfo, len(supportedExpressions))
+	copy(out, supportedExpressions)
+	return out
+}
+
+// ExpressionsByCategory returns supported expressions filtered by category ("emotion" or "state").
+func ExpressionsByCategory(category string) []ExpressionInfo {
+	out := make([]ExpressionInfo, 0, len(supportedExpressions))
+	for _, expr := range supportedExpressions {
+		if expr.Category == category {
+			out = append(out, expr)
+		}
+	}
+	return out
+}
+
+// IsSupportedExpression reports whether expression matches a known emotion or activity state.
+func IsSupportedExpression(expression string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(expression))
+	for _, expr := range supportedExpressions {
+		if expr.ID == normalized {
+			return true
+		}
+	}
+	return false
+}
+
+// NormalizeExpression canonicalizes a supported expression or falls back to ExpressionIdle.
+func NormalizeExpression(expression string) string {
+	normalized := strings.ToLower(strings.TrimSpace(expression))
+	if IsSupportedExpression(normalized) {
+		return normalized
+	}
+	return ExpressionIdle
+}
+
 // CreateMockController initializes a MockController with screen/audio capabilities enabled and motion stubbed.
 func CreateMockController(driver string, caps Capabilities) *MockController {
 	if driver == "" {
@@ -73,14 +162,12 @@ func CreateMockController(driver string, caps Capabilities) *MockController {
 
 // SetExpression updates the character's current facial expression or LED/display mood.
 func (c *MockController) SetExpression(_ context.Context, expression string) error {
-	if expression == "" {
-		expression = ExpressionIdle
-	}
+	normalized := NormalizeExpression(expression)
 	c.mu.Lock()
-	c.state.Expression = expression
+	c.state.Expression = normalized
 	c.mu.Unlock()
 
-	slog.Debug("hardware expression updated", "driver", c.state.Driver, "expression", expression)
+	slog.Debug("hardware expression updated", "driver", c.state.Driver, "expression", normalized)
 	return nil
 }
 

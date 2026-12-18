@@ -79,17 +79,64 @@ func (p *MockProvider) Generate(_ context.Context, req Request) (Response, error
 		}, nil
 	}
 
-	expression := "speaking"
-	if strings.Contains(lower, "?") {
-		expression = "curious"
-	}
+	expression := detectExpression(lower)
 
 	return Response{
-		Content:    fmt.Sprintf("Heard: %q. Active prompt length: %d chars.", last.Content, len(req.SystemPrompt)),
+		Content:    strings.TrimSpace(last.Content),
 		Expression: expression,
 		Provider:   p.Name(),
 		Model:      model,
 	}, nil
+}
+
+func detectExpression(lower string) string {
+	switch {
+	case containsAny(lower, "love", "heart", "adore", "thank"):
+		return "love"
+	case containsAny(lower, "angry", "mad", "furious", "annoy", "hate"):
+		return "angry"
+	case containsAny(lower, "scared", "afraid", "spooky", "terrify", "creepy", "ghost", "fear"):
+		return "scared"
+	case containsAny(lower, "sad", "sorry", "cry", "miss you", "unhappy"):
+		return "sad"
+	case containsAny(lower, "surpris", "whoa", "wow", "omg", "shock"):
+		return "surprised"
+	case containsAny(lower, "confus", "huh", "don't understand", "what do you mean"):
+		return "confused"
+	case containsAny(lower, "skeptic", "doubt", "suspicious", "really?", "sure about that"):
+		return "skeptical"
+	case containsAny(lower, "bored", "boring", "meh", "whatever", "dull"):
+		return "bored"
+	case containsAny(lower, "sleep", "tired", "goodnight", "nap", "yawn"):
+		return "sleepy"
+	case containsAny(lower, "haha", "hehe", "lol", "lmao", "funny", "hilarious", "joke"):
+		return "laughing"
+	case containsAny(lower, "excited", "amaze", "woohoo", "can't wait", "thrilled", "epic"):
+		return "excited"
+	case containsAny(lower, "playful", "wink", "cheeky", "tease", "silly", "prank"):
+		return "playful"
+	case containsAny(lower, "proud", "nailed it", "accomplished", "victory", "champion"):
+		return "proud"
+	case containsAny(lower, "shy", "blush", "embarrass", "aww", "flatter"):
+		return "shy"
+	case containsAny(lower, "happy", "great", "awesome", "yay", "good job", "glad"):
+		return "happy"
+	case containsAny(lower, "listen", "hear me"):
+		return "listening"
+	case strings.Contains(lower, "?"):
+		return "curious"
+	default:
+		return "speaking"
+	}
+}
+
+func containsAny(s string, keywords ...string) bool {
+	for _, kw := range keywords {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasTool(tools []ToolDefinition, name string) bool {

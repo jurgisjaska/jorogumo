@@ -4,13 +4,15 @@ import (
 	"net/http"
 
 	"github.com/jurgisjaska/jorogumo/internal/api"
+	"github.com/jurgisjaska/jorogumo/internal/characters"
 	"github.com/jurgisjaska/jorogumo/internal/runtime"
 	"github.com/labstack/echo/v5"
 )
 
 type Config struct {
-	echo  *echo.Group
-	state *runtime.State
+	echo       *echo.Group
+	state      *runtime.State
+	characters *characters.Service
 }
 
 func (h *Config) initialize() *Config {
@@ -29,8 +31,19 @@ func (h *Config) update(c *echo.Context) error {
 		return c.JSON(http.StatusBadRequest, api.Error("invalid config payload"))
 	}
 
-	updated := h.state.UpdateCharacter(payload)
+	var updated runtime.CharacterConfig
+	if h.characters != nil {
+		updated = h.characters.UpdateActive(payload)
+	} else {
+		updated = h.state.UpdateCharacter(payload)
+	}
 	return c.JSON(http.StatusOK, api.Success(updated, api.CreateRequest(c)))
+}
+
+// SetCharacterService configures a character library service so /v1/config updates persist to MariaDB.
+func (h *Config) SetCharacterService(service *characters.Service) *Config {
+	h.characters = service
+	return h
 }
 
 // CreateConfig registers live character & prompt hot-reload endpoints under /v1.

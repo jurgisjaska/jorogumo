@@ -19,7 +19,7 @@ import (
 )
 
 func main() {
-	serverURL := flag.String("server", "http://localhost:8101", "Jorogumo brain base URL")
+	serverURL := flag.String("server", "http://localhost:8201", "Jorogumo brain base URL")
 	nodeID := flag.String("id", "rpi-node-01", "Unique node identifier")
 	nodeName := flag.String("name", "Jorogumo Edge Node", "Human-readable node name")
 	nodeType := flag.String("type", "raspberry_pi", "Device type: raspberry_pi, desktop, or android")

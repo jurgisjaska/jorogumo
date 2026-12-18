@@ -30,6 +30,7 @@ type (
 		FindManyByCharacterID(characterID uuid.UUID) (Prompts, error)
 		Create(entity *Prompt) error
 		Update(entity *Prompt) error
+		UpsertByKey(characterID uuid.UUID, key, name, content string) error
 	}
 
 	// Repository manages Prompt data in MariaDB.
@@ -93,5 +94,25 @@ func (r *Repository) Update(entity *Prompt) error {
 		    updated_at = :updated_at
 		WHERE id = :id AND deleted_at IS NULL
 	`, entity)
+	return err
+}
+
+// UpsertByKey creates or updates a prompt fragment for a character keyed by prompt_key.
+func (r *Repository) UpsertByKey(characterID uuid.UUID, key, name, content string) error {
+	now := time.Now().UTC()
+	if name == "" {
+		name = key
+	}
+
+	_, err := r.database.Exec(`
+		INSERT INTO prompts (id, character_id, name, prompt_key, content, is_active, created_at)
+		VALUES (?, ?, ?, ?, ?, 1, ?)
+		ON DUPLICATE KEY UPDATE
+			name = VALUES(name),
+			content = VALUES(content),
+			is_active = 1,
+			deleted_at = NULL,
+			updated_at = ?
+	`, uuid.New(), characterID, name, key, content, now, now)
 	return err
 }
