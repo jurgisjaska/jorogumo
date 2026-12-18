@@ -9,35 +9,40 @@
 
 ## Project Structure
 - `bin/`: Compiled service binaries (gitignored except `.gitignore`)
-- `clients/android/`: Android phone kiosk docs and optional native wrapper
-- `cmd/jorogumo/`: Core Brain HTTP service, API, embedded Admin Dashboard (`/admin`), and Device Face UI (`/device`)
+- `clients/admin/`: Vue 3 (Composition API) + Tabler.io Admin SPA talking to the Brain HTTP/JSON & SSE API
+- `clients/android/`: Android phone kiosk docs and native WebView/TTS/STT wrapper
+- `cmd/jorogumo/`: Core Brain HTTP/JSON & SSE API service and embedded Device Face UI (`/device`)
 - `cmd/node/`: Edge hardware/companion node CLI (desktop companion & Raspberry Pi ARM64 target)
-- `database/`: MariaDB SQL schema (`schema.sql`) and Stargate SG-1 themed fixtures (`fixtures.sql`)
+- `database/`: MariaDB SQL schema (`schema.sql`) and starter fixtures (`fixtures.sql`)
 - `documentation/`: System architecture (`architecture.md`), API handler (`handlers.md`), and repository (`repositories.md`) conventions
 - `hardware/raspberry-pi/`: Raspberry Pi wiring, motion, and deployment notes
 - `internal/`: Core application packages:
   - `config.go`, `database.go`: `.env` config loading (`godotenv`) and MariaDB connection (`sqlx`)
   - `ai/`: LLM `Provider` interface and `MockProvider`
   - `api/`: Pagination/sorting request parsing, standard JSON envelopes, custom HTTP error handler, validator, JWT helpers (`api/token/`)
-  - `assistant/`: Core character `Engine` orchestrating prompts, AI provider, computer tools, and hardware state
+  - `assistant/`: Core character `Engine` orchestrating prompts, AI provider, computer tools, emotion detection, and hardware state
+  - `characters/`: Character library service coordinating `runtime.State` with optional MariaDB persistence (`Rocky`, `TARS`, `J.A.R.V.I.S.` starter roster)
   - `database/`: Entity models and MariaDB repositories (`user/`, `character/`, `prompt/`, `device/`, `setting/`)
-  - `handlers/`: Root status (`status.go`), `auth/`, `public/`, embedded Go `admin/` dashboard & `/device` kiosk UI, and JWT-protected `/v1/*` handlers
+  - `emotion/`: Local ONNX emotion classifier (`hugot`) with heuristic fallback and multi-sentence segmenter
+  - `handlers/`: Root status (`status.go`), `auth/`, `public/`, `admin/` JSON/SSE API & embedded `/device` kiosk UI, and JWT-protected `/v1/*` handlers
   - `hardware/`: Hardware/robot `Controller` interface (`SetExpression`, `Move`, `Speak`) and `MockController`
-  - `runtime/`: Thread-safe live configuration, device heartbeat registry, and interaction telemetry store
+  - `runtime/`: Thread-safe live configuration, character library, device heartbeat/voice registry, and interaction telemetry store
   - `tools/`: Computer-interaction `Tool` interface, `Registry`, and built-in host tools
+  - `tts/`: Local Apple Silicon `mlx-audio` process supervisor (auto-starts/stops with Brain) + OpenAI-compatible neural TTS & zero-shot voice cloning client (Kokoro + Chatterbox-Turbo/Qwen3-TTS), local voice clip store (`var/voices/`), bounded WAV clip cache, and pure-Go audio FX DSP (`rocky` musical chords/resonance, `tars` tactical radio, `jarvis` holographic reverb)
 - `var/`: Runtime generated data such as logs (`var/logs/`), Docker volumes (`var/volumes/`), and temporary agent scripts (`var/scripts/`)
 
 ## Application Architecture
-- Core server entrypoint in `cmd/jorogumo/main.go`, listening on `SERVICE_PORT` (default `8101`) loaded from `.env` via `internal.CreateConfig()`.
+- Core server entrypoint in `cmd/jorogumo/main.go`, listening on `SERVICE_PORT` (default `8201`) loaded from `.env` via `internal.CreateConfig()`. The Vue 3 Admin SPA (`clients/admin/`) runs on port `8202` (`make run-admin`) and proxies API calls to `http://localhost:8201`.
 - If MariaDB is unreachable during early local development, `cmd/jorogumo` logs a warning and continues with in-memory `runtime.State` so the admin dashboard and device UI remain usable immediately.
 - Echo middleware stack: `RequestLogger`, `Recover`, `CORS` (currently permissive for local LAN development; tighten before production), `api.CustomHTTPErrorHandler`, and `api.Validator`.
+- Only one character from the library is active at a time; selecting or editing characters in the Admin SPA (`clients/admin/`) applies live across all connected devices via SSE.
 - Route groups:
   - `GET /status` — root status endpoint
-  - `GET /admin`, `GET /admin/snapshot`, `POST /admin/config`, `POST /admin/chat`, `POST /admin/expression`, `POST /admin/heartbeat` — embedded Go `html/template` admin dashboard & hot-reload endpoints
-  - `GET /device` — fullscreen expressive character face UI for the old Android phone
+  - `GET /admin/snapshot`, `GET /admin/expressions`, `GET /admin/events`, `POST /admin/config`, `/admin/characters*` (CRUD, `/activate`, `/duplicate`, `/preview`), `GET /admin/tts/status`, `GET /admin/tts/audio/:id`, `POST /admin/tts/preview`, `/admin/tts/samples*` (list, upload, play, delete reference clips), `POST /admin/chat`, `POST /admin/speak`, `POST /admin/speak/stop`, `POST /admin/expression`, `POST /admin/heartbeat` — JSON/SSE admin API consumed by `clients/admin/`
+  - `GET /device` — fullscreen expressive character face UI for the Android phone (`?kiosk=1`) and browser device view
   - `/auth/*` — authentication handler scaffold
   - `/public/*` — unauthenticated route group
-  - `/v1/*` — JWT-protected API (`/v1/status`, `/v1/assistant/chat`, `/v1/assistant/state`, `/v1/config`, `/v1/devices`, `/v1/devices/heartbeat`, `/v1/devices/expression`)
+  - `/v1/*` — JWT-protected API (`/v1/status`, `/v1/assistant/chat`, `/v1/assistant/state`, `/v1/config`, `/v1/characters*`, `/v1/devices`, `/v1/devices/heartbeat`, `/v1/devices/expression`, `/v1/devices/speak`, `/v1/devices/speak/stop`)
 
 ## Development Workflow
 - Run commands from the repository root.
@@ -50,8 +55,10 @@
 - **Make targets**:
   - `make build` / `make build-node` / `make build-rpi` / `make build-all`
   - `make run` / `make run-node`
+  - `make install-admin` / `make run-admin` / `make build-admin`
+  - `make install-tts` / `make run-tts`
   - `make test` / `make fmt`
-  - `make up` / `make down` / `make kill` / `make network` / `make setup`
+  - `make up` / `make up-tts` / `make down` / `make kill` / `make network` / `make setup`
   - `make schema` (**destructive**) / `make fixtures`
 
 ## Git, Branching & Commits
@@ -69,7 +76,8 @@
 - Always reuse or update existing functions, methods, and types when possible instead of creating duplicate variants.
 - Place tests in `_test.go` files in the same package.
 - Always use Go when writing helper scripts for agents.
-- When generating fixtures and other demo data, always use the Stargate SG-1 theme.
 - All binary files MUST always be output to the `bin/` directory.
 - All temporary scripts generated by AI MUST be placed in `var/scripts/` (create on demand and do not commit).
+- Do not start, stop, or restart the Jorogumo Brain (`make run`, `cmd/jorogumo`) automatically — the maintainer starts, stops, and restarts the Brain manually in their terminal after changes (only manage the Brain process if explicitly requested).
+- Whenever changes are made to the Android kiosk app (`clients/android/`), automatically rebuild the debug APK (`cd clients/android && JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home ./gradlew assembleDebug`) and deploy/relaunch it on the connected Android device (`android run --apks=clients/android/app/build/outputs/apk/debug/app-debug.apk --activity=com.jurgisjaska.jorogumo.MainActivity`).
 - Do not run destructive database commands (`make schema`) or privileged host modifications (`make setup` using `sudo`) unless explicitly requested.
