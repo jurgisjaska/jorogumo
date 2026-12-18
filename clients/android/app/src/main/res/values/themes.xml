@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="Theme.Jorogumo" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/kiosk_background</item>
+        <item name="android:statusBarColor">@color/kiosk_background</item>
+        <item name="android:navigationBarColor">@color/kiosk_background</item>
+    </style>
+
+    <color name="kiosk_background">#06080F</color>
+</resources>
