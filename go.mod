@@ -13,7 +13,6 @@ require (
 	github.com/labstack/echo/v5 v5.4.7
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/crypto v0.59.0
-	gopkg.in/gomail.v2 v2.0.0-20160411212932-81ebce5c23df
 )
 
 require (
@@ -26,5 +25,4 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
-	gopkg.in/alexcesaro/quotedprintable.v3 v3.0.0-20150716171945-2caba252f4dc // indirect
 )

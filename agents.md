@@ -5,7 +5,6 @@
 - **Framework**: Labstack Echo v5 (`github.com/labstack/echo/v5`, `github.com/labstack/echo-jwt/v5`)
 - **Primary database**: MariaDB 12.3 (`mariadb:12.3` in `docker-compose.yaml`) via `jmoiron/sqlx` and `go-sql-driver/mysql`
 - **Auth & Validation**: JWT (`golang-jwt/jwt/v5`), bcrypt (`golang.org/x/crypto`), `go-playground/validator/v10`
-- **Mail**: Mailpit (`axllent/mailpit:v1.34` local SMTP) via `gopkg.in/gomail.v2`
 - **Testing**: Standard `testing` package with `github.com/stretchr/testify`
 
 ## Project Structure
@@ -17,7 +16,7 @@
 - `documentation/`: System architecture (`architecture.md`), API handler (`handlers.md`), and repository (`repositories.md`) conventions
 - `hardware/raspberry-pi/`: Raspberry Pi wiring, motion, and deployment notes
 - `internal/`: Core application packages:
-  - `config.go`, `database.go`, `mail.go`: `.env` config loading (`godotenv`), MariaDB connection (`sqlx`), SMTP dialer (`gomail`)
+  - `config.go`, `database.go`: `.env` config loading (`godotenv`) and MariaDB connection (`sqlx`)
   - `ai/`: LLM `Provider` interface and `MockProvider`
   - `api/`: Pagination/sorting request parsing, standard JSON envelopes, custom HTTP error handler, validator, JWT helpers (`api/token/`)
   - `assistant/`: Core character `Engine` orchestrating prompts, AI provider, computer tools, and hardware state

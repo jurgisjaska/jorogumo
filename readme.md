@@ -41,7 +41,7 @@ Endpoints:
 - **Device Face UI**: [http://localhost:8101/device](http://localhost:8101/device)
 - **API Status**: [http://localhost:8101/status](http://localhost:8101/status)
 
-### Full Stack with MariaDB & Mailpit
+### Full Stack with MariaDB
 
 ```shell
 make setup

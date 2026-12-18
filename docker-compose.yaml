@@ -12,16 +12,6 @@ services:
     networks:
       - "jorogumo"
 
-  mailpit:
-    image: axllent/mailpit:v1.34
-    container_name: "jorogumo_mailpit"
-    restart: "no"
-    ports:
-      - "8025:8025"
-      - "1025:1025"
-    networks:
-      - "jorogumo"
-
 networks:
   jorogumo:
     name: "jorogumo"

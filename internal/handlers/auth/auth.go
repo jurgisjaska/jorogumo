@@ -25,9 +25,6 @@ func (h *Auth) initialize() *Auth {
 	// h.echo.PUT("/auth/signin", h.signin)
 	// h.echo.POST("/auth/signup", h.signup)
 
-	// h.echo.POST("/auth/forgot-password", h.forgot)
-	// h.echo.POST("/auth/reset-password", h.reset)
-
 	return h
 }
 

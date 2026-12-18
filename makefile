@@ -58,9 +58,6 @@ setup: network
 	@if ! grep -q ${SERVICE_DATABASE} /etc/hosts; then \
 		sudo -- sh -c "echo '127.0.0.1	${SERVICE_DATABASE}' >> /etc/hosts"; \
 	fi
-	@if ! grep -q mailpit /etc/hosts; then \
-		sudo -- sh -c "echo '127.0.0.1	mailpit' >> /etc/hosts"; \
-	fi
 
 schema:
 	@mysql -u $(DATABASE_USERNAME) -p$(DATABASE_PASSWORD) -h $(DATABASE_HOSTNAME) -P $(DATABASE_PORT) $(DATABASE_NAME) < database/schema.sql

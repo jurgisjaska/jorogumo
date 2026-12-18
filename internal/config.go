@@ -16,13 +16,12 @@ const (
 
 type (
 	// Config represents the configuration for the application.
-	// It contains environment variables, database, mail, and AI provider configuration.
+	// It contains environment variables, database, and AI provider configuration.
 	Config struct {
 		ServiceName string
 		Secret      string
 		Port        int
 		Database    *Database
-		Mail        *Mail
 		AI          *AI
 	}
 
@@ -30,13 +29,6 @@ type (
 	// It holds the database name and connection configuration.
 	Database struct {
 		Name       string
-		Connection *Connection
-	}
-
-	// Mail represents the SMTP mail client configuration.
-	// It holds the connection information and the sender email address.
-	Mail struct {
-		Sender     string
 		Connection *Connection
 	}
 
@@ -70,7 +62,6 @@ func CreateConfig() (*Config, error) {
 	}
 
 	databasePort, _ := strconv.Atoi(os.Getenv("DATABASE_PORT"))
-	mailPort, _ := strconv.Atoi(os.Getenv("MAIL_PORT"))
 
 	serviceName := os.Getenv("SERVICE_NAME")
 	if serviceName == "" {
@@ -98,15 +89,6 @@ func CreateConfig() (*Config, error) {
 				Port:     databasePort,
 				Username: os.Getenv("DATABASE_USERNAME"),
 				Password: os.Getenv("DATABASE_PASSWORD"),
-			},
-		},
-		Mail: &Mail{
-			Sender: os.Getenv("MAIL_SENDER"),
-			Connection: &Connection{
-				Hostname: os.Getenv("MAIL_HOSTNAME"),
-				Port:     mailPort,
-				Username: os.Getenv("MAIL_USERNAME"),
-				Password: os.Getenv("MAIL_PASSWORD"),
 			},
 		},
 		AI: &AI{
