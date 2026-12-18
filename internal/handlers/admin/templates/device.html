@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>{{.Character.Name}} — Device Face</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #080a10;
+      --surface: #121622;
+      --eye: #5eead4;
+      --eye-glow: rgba(94, 234, 212, 0.35);
+      --text: #eef2f8;
+      --muted: #93a1bc;
+      --accent: #7aa2ff;
+      accent-color: var(--accent);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 1.5rem;
+    }
+
+    .face-stage {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 1.5rem;
+      width: 100%;
+    }
+
+    /* Spider-inspired multi-eye cluster (Rocky / Jorogumo motif) */
+    .eye-cluster {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 1rem;
+      align-items: center;
+      justify-items: center;
+      padding: 2rem;
+    }
+
+    .eye {
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      background: var(--eye);
+      box-shadow: 0 0 28px var(--eye-glow);
+      transition: transform 0.25s ease, opacity 0.25s ease, background-color 0.25s ease;
+    }
+
+    .eye.secondary {
+      width: 32px;
+      height: 32px;
+      opacity: 0.85;
+    }
+
+    body[data-expression="thinking"] .eye {
+      background: #fbbf24;
+      box-shadow: 0 0 28px rgba(251, 191, 36, 0.45);
+      transform: scaleY(0.45);
+    }
+
+    body[data-expression="happy"] .eye {
+      background: #4ade80;
+      box-shadow: 0 0 32px rgba(74, 222, 128, 0.5);
+      transform: scale(1.12);
+    }
+
+    body[data-expression="curious"] .eye.secondary {
+      transform: translateY(-8px) scale(1.15);
+    }
+
+    body[data-expression="listening"] .eye {
+      background: #38bdf8;
+      box-shadow: 0 0 32px rgba(56, 189, 248, 0.55);
+      transform: scale(1.08);
+    }
+
+    .reply-box {
+      max-width: 680px;
+      text-align: center;
+      font-size: 1.2rem;
+      line-height: 1.5;
+      min-height: 3.5rem;
+    }
+
+    .meta {
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    form.prompt-bar {
+      width: 100%;
+      max-width: 680px;
+      display: flex;
+      gap: 0.75rem;
+    }
+
+    .visually-hidden {
+      position: absolute;
+      clip-path: inset(50%);
+      overflow: hidden;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      border: 0;
+      white-space: nowrap;
+    }
+
+    input {
+      flex: 1;
+      font: inherit;
+      font-size: max(1rem, 1em);
+      min-height: 52px;
+      padding: 0.75rem 1rem;
+      border-radius: 0.75rem;
+      border: 1px solid #2f3749;
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    button {
+      font: inherit;
+      font-size: max(1rem, 1em);
+      min-height: 52px;
+      padding: 0.75rem 1.25rem;
+      border-radius: 0.75rem;
+      border: none;
+      background: var(--accent);
+      color: #091020;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    input:focus-visible,
+    button:focus-visible {
+      outline: 3px solid var(--accent);
+      outline-offset: 2px;
+    }
+  </style>
+</head>
+<body data-expression="{{.Character.Expression}}">
+  <div class="meta"><span id="char-name">{{.Character.Name}}</span> · Mode: <span id="expr-label">{{.Character.Expression}}</span></div>
+
+  <main class="face-stage">
+    <div class="eye-cluster" aria-hidden="true">
+      <div class="eye secondary"></div>
+      <div class="eye"></div>
+      <div class="eye"></div>
+      <div class="eye secondary"></div>
+    </div>
+    <div id="reply-output" class="reply-box" role="status" aria-live="polite">{{index .Character.Prompts "greeting"}}</div>
+  </main>
+
+  <form id="device-chat-form" class="prompt-bar" action="/admin/chat" method="POST" aria-label="Talk to {{.Character.Name}}">
+    <label for="device-message" class="visually-hidden">Message</label>
+    <input id="device-message" name="message" type="text" required enterkeyhint="send" placeholder="Ask {{.Character.Name}} anything...">
+    <button type="submit">Ask</button>
+  </form>
+
+  <script>
+    const deviceID = 'android-kiosk-' + (localStorage.getItem('jorogumo_device_id') || (() => {
+      const id = Math.random().toString(36).slice(2, 10);
+      localStorage.setItem('jorogumo_device_id', id);
+      return id;
+    })());
+
+    const form = document.getElementById('device-chat-form');
+    const input = document.getElementById('device-message');
+    const output = document.getElementById('reply-output');
+    const charName = document.getElementById('char-name');
+    const exprLabel = document.getElementById('expr-label');
+
+    async function sendHeartbeat() {
+      try {
+        await fetch('/admin/heartbeat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: deviceID,
+            name: 'Android Face Kiosk',
+            type: 'android',
+            status: 'online',
+            capabilities: ['display', 'audio_in', 'audio_out']
+          })
+        });
+      } catch (_) {}
+    }
+
+    async function syncState() {
+      try {
+        const res = await fetch('/admin/snapshot', { headers: { Accept: 'application/json' } });
+        if (!res.ok) return;
+        const payload = await res.json();
+        const ch = payload.data.character;
+        charName.textContent = ch.name;
+        exprLabel.textContent = ch.expression;
+        document.body.dataset.expression = ch.expression;
+      } catch (_) {}
+    }
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const message = input.value.trim();
+      if (!message) return;
+
+      document.body.dataset.expression = 'thinking';
+      exprLabel.textContent = 'thinking';
+      output.textContent = '...';
+
+      const res = await fetch('/admin/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ device_id: deviceID, message })
+      });
+
+      if (res.ok) {
+        const payload = await res.json();
+        output.textContent = payload.data.reply;
+        document.body.dataset.expression = payload.data.expression;
+        exprLabel.textContent = payload.data.expression;
+        input.value = '';
+      } else {
+        output.textContent = 'Connection error.';
+        document.body.dataset.expression = 'idle';
+      }
+    });
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.isComposing) {
+        e.preventDefault();
+      }
+    });
+
+    sendHeartbeat();
+    setInterval(sendHeartbeat, 15000);
+    setInterval(syncState, 3000);
+  </script>
+</body>
+</html>
