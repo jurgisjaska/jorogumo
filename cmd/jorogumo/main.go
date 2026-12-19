@@ -18,8 +18,15 @@ import (
 	"github.com/jurgisjaska/jorogumo/internal/api/token"
 	"github.com/jurgisjaska/jorogumo/internal/assistant"
 	"github.com/jurgisjaska/jorogumo/internal/characters"
+	"github.com/jurgisjaska/jorogumo/internal/commands"
+	"github.com/jurgisjaska/jorogumo/internal/conversations"
 	"github.com/jurgisjaska/jorogumo/internal/database/character"
+	dbcmd "github.com/jurgisjaska/jorogumo/internal/database/command"
+	"github.com/jurgisjaska/jorogumo/internal/database/conversation"
+	"github.com/jurgisjaska/jorogumo/internal/database/message"
 	"github.com/jurgisjaska/jorogumo/internal/database/prompt"
+	"github.com/jurgisjaska/jorogumo/internal/database/speech"
+	dbtool "github.com/jurgisjaska/jorogumo/internal/database/tool"
 	"github.com/jurgisjaska/jorogumo/internal/emotion"
 	"github.com/jurgisjaska/jorogumo/internal/handlers"
 	"github.com/jurgisjaska/jorogumo/internal/handlers/admin"
@@ -70,8 +77,17 @@ func main() {
 	defer func() { _ = emotionDetector.Close() }()
 	emotionDetector.StartAsync(ctx)
 
-	provider := ai.CreateMockProvider(config.AI.Model)
+	aiRouter := ai.CreateRouter(ai.Config{
+		Provider: config.AI.Provider,
+		APIKey:   config.AI.APIKey,
+		Model:    config.AI.Model,
+		BaseURL:  config.AI.BaseURL,
+	})
+	if aiRouter.DefaultProvider() == ai.ProviderGemini && !aiRouter.Gemini().Configured() {
+		slog.Warn("AI_PROVIDER is set to gemini, but AI_API_KEY / GEMINI_API_KEY is empty; chats will fail until a key is added to .env")
+	}
 	toolRegistry := tools.CreateDefaultRegistry()
+	commandRegistry := commands.CreateDefaultRegistry()
 	hwController := hardware.CreateMockController("brain-virtual", hardware.Capabilities{
 		Display:  true,
 		AudioIn:  true,
@@ -109,9 +125,31 @@ func main() {
 
 	var charRepo character.CharacterRepository
 	var promptRepo prompt.PromptRepository
+	var convRepo conversation.ConversationRepository
+	var msgRepo message.MessageRepository
+	var speechRepo speech.SpeechRepository
+	var toolRepo dbtool.ToolRepository
+	var commandRepo dbcmd.CommandRepository
 	if database != nil {
 		charRepo = character.CreateCharacter(database)
 		promptRepo = prompt.CreatePrompt(database)
+		convRepo = conversation.CreateConversation(database)
+		msgRepo = message.CreateMessage(database)
+		speechRepo = speech.CreateSpeech(database)
+		toolRepo = dbtool.CreateTool(database)
+		commandRepo = dbcmd.CreateCommand(database)
+	}
+	if toolRepo != nil {
+		toolRegistry.SetRepository(toolRepo)
+		if err := toolRegistry.Bootstrap(); err != nil {
+			slog.Warn("tool registry database bootstrap failed; using in-memory built-in tools", "error", err)
+		}
+	}
+	if commandRepo != nil {
+		commandRegistry.SetRepository(commandRepo)
+		if err := commandRegistry.Bootstrap(); err != nil {
+			slog.Warn("command registry database bootstrap failed; using in-memory built-in commands", "error", err)
+		}
 	}
 	charService := characters.CreateService(state, charRepo, promptRepo, hwController).
 		SetTTSService(ttsService).
@@ -119,13 +157,29 @@ func main() {
 	if err := charService.Bootstrap(); err != nil {
 		slog.Warn("character library database bootstrap failed; using in-memory starter roster", "error", err)
 	}
+	go tts.WarmupCharacter(ctx, ttsService, state.Character().Voice)
 
-	engine := assistant.CreateEngine(provider, toolRegistry, hwController, state)
+	convService := conversations.CreateService(convRepo, msgRepo).
+		SetSpeechRepository(speechRepo)
+
+	engine := assistant.CreateEngine(aiRouter, toolRegistry, hwController, state)
+	engine.SetCommandRegistry(commandRegistry)
 	engine.SetEmotionDetector(emotionDetector)
 	engine.SetTTSService(ttsService)
+	engine.SetConversationService(convService)
 	engine.SetCharacterActivator(func(ctx context.Context, idOrSlug string) (runtime.CharacterConfig, error) {
 		return charService.Activate(ctx, idOrSlug, characters.ActivateOptions{Greet: false})
 	})
+	if err := engine.BootstrapHistory(); err != nil {
+		slog.Warn("conversation history database bootstrap failed; starting with empty history", "error", err)
+	}
+	if speechRepo != nil {
+		state.SetSpeechPersistence(func(characterID string, utterance runtime.SpeechUtterance) {
+			if err := convService.RecordSpeech(characterID, utterance); err != nil {
+				slog.Warn("failed persisting speech utterance to database", "error", err)
+			}
+		})
+	}
 
 	e := echo.New()
 	e.Use(middleware.RequestLogger())
@@ -148,7 +202,11 @@ func main() {
 	// admin dashboard & Android device kiosk UI
 	admin.CreateAdmin(e, engine, state, hwController).
 		SetCharacterService(charService).
-		SetTTSService(ttsService)
+		SetTTSService(ttsService).
+		SetAIRouter(aiRouter).
+		SetConversationService(convService).
+		SetToolRegistry(toolRegistry).
+		SetCommandRegistry(commandRegistry)
 
 	// group of public endpoints that do not require authentication
 	pg := e.Group("/public")
@@ -168,6 +226,9 @@ func main() {
 
 	slog.Info("starting jorogumo server",
 		"port", config.Port,
+		"ai_provider", aiRouter.DefaultProvider(),
+		"ai_model", aiRouter.DefaultModel(),
+		"gemini_configured", aiRouter.Gemini().Configured(),
 		"api_url", fmt.Sprintf("http://localhost:%d/status", config.Port),
 		"device_url", fmt.Sprintf("http://localhost:%d/device", config.Port),
 	)

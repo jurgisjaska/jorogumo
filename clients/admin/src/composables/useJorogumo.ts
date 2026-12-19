@@ -2,31 +2,52 @@ import { computed, ref } from 'vue'
 import {
   activateCharacter,
   createCharacter,
+  createCommand,
+  createTool,
   deleteCharacter,
+  deleteCommand,
+  deleteTool,
   duplicateCharacter,
+  endConversation,
+  fetchAIStatus,
+  fetchCommands,
   fetchExpressions,
   fetchSnapshot,
+  fetchTools,
   fetchTTSStatus,
+  fetchVoiceSamples,
   openEventsSource,
   previewCharacter,
   sendChat,
   sendSpeak,
   setExpression,
   stopSpeech,
+  testCommandMatch,
+  testTool,
+  toggleCommand,
+  toggleTool,
   updateCharacter,
+  updateCommand,
   updateConfig,
+  updateTool,
 } from '../services/api'
 import type {
+  AIStatus,
   CharacterConfig,
   ChatResponse,
+  CommandConfig,
+  CommandMatchResult,
   DeviceHeartbeat,
   DeviceVoice,
   ExpressionInfo,
   InteractionLog,
   Snapshot,
   SpeechUtterance,
+  ToolConfig,
+  ToolTestResult,
   TTSStatus,
   VoiceConfig,
+  VoiceSampleInfo,
 } from '../types/jorogumo'
 
 export interface DiscoveredVoice extends DeviceVoice {
@@ -69,7 +90,11 @@ const DEFAULT_STATES: ExpressionInfo[] = [
 const snapshot = ref<Snapshot | null>(null)
 const emotions = ref<ExpressionInfo[]>(DEFAULT_EMOTIONS)
 const states = ref<ExpressionInfo[]>(DEFAULT_STATES)
+const aiStatus = ref<AIStatus | null>(null)
 const ttsStatus = ref<TTSStatus | null>(null)
+const voiceSamples = ref<VoiceSampleInfo[]>([])
+const tools = ref<ToolConfig[]>([])
+const commands = ref<CommandConfig[]>([])
 const connected = ref(false)
 const loading = ref(true)
 const errorMessage = ref('')
@@ -81,6 +106,8 @@ let toastSeq = 0
 let eventSource: EventSource | null = null
 let reconnectTimer: number | null = null
 let pollTimer: number | null = null
+let ttsStatusTimer: number | null = null
+let lastBrainStartedAt = ''
 let activeConsumers = 0
 
 function pushToast(kind: ToastNotice['kind'], message: string) {
@@ -116,9 +143,69 @@ async function loadExpressions() {
   }
 }
 
+function sameJson(a: unknown, b: unknown): boolean {
+  try {
+    return JSON.stringify(a) === JSON.stringify(b)
+  } catch {
+    return false
+  }
+}
+
+async function refreshAIStatus() {
+  try {
+    const next = await fetchAIStatus()
+    if (!sameJson(aiStatus.value, next)) {
+      aiStatus.value = next
+    }
+  } catch {
+    // Leave previous status if Brain is momentarily unreachable.
+  }
+}
+
+async function refreshVoiceSamples() {
+  try {
+    const next = await fetchVoiceSamples()
+    if (!sameJson(voiceSamples.value, next)) {
+      voiceSamples.value = next
+    }
+  } catch {
+    // Keep existing sample list if Brain is momentarily restarting.
+  }
+}
+
+async function refreshTools() {
+  try {
+    const next = await fetchTools()
+    const list = Array.isArray(next) ? next : []
+    if (!sameJson(tools.value, list)) {
+      tools.value = list
+    }
+  } catch {
+    // Keep existing tools list if Brain is momentarily unreachable.
+  }
+}
+
+async function refreshCommands() {
+  try {
+    const next = await fetchCommands()
+    const list = Array.isArray(next) ? next : []
+    if (!sameJson(commands.value, list)) {
+      commands.value = list
+    }
+  } catch {
+    // Keep existing commands list if Brain is momentarily unreachable.
+  }
+}
+
 async function refreshTTSStatus() {
   try {
-    ttsStatus.value = await fetchTTSStatus()
+    const next = await fetchTTSStatus()
+    if (!sameJson(ttsStatus.value, next)) {
+      ttsStatus.value = next
+    }
+    if (Array.isArray(next.voice_samples) && !sameJson(voiceSamples.value, next.voice_samples)) {
+      voiceSamples.value = next.voice_samples
+    }
   } catch {
     // Leave previous status if Brain is momentarily unreachable.
   }
@@ -135,6 +222,9 @@ function connectEvents() {
   es.addEventListener('open', () => {
     connected.value = true
     errorMessage.value = ''
+    void refreshVoiceSamples()
+    void refreshTTSStatus()
+    void refreshAIStatus()
   })
 
   es.addEventListener('snapshot', (ev: MessageEvent) => {
@@ -142,7 +232,19 @@ function connectEvents() {
     loading.value = false
     errorMessage.value = ''
     try {
-      snapshot.value = JSON.parse(ev.data) as Snapshot
+      const next = JSON.parse(ev.data) as Snapshot
+      const restarted = Boolean(next.started_at && lastBrainStartedAt && next.started_at !== lastBrainStartedAt)
+      if (next.started_at) {
+        lastBrainStartedAt = next.started_at
+      }
+      snapshot.value = next
+      if (restarted) {
+        void refreshVoiceSamples()
+        void refreshTTSStatus()
+        void refreshAIStatus()
+        void refreshTools()
+        void refreshCommands()
+      }
     } catch {
       // Ignore malformed chunk
     }
@@ -166,7 +268,11 @@ function startSync() {
   if (activeConsumers > 1) return
 
   void loadExpressions()
+  void refreshVoiceSamples()
+  void refreshAIStatus()
   void refreshTTSStatus()
+  void refreshTools()
+  void refreshCommands()
   void refreshSnapshot()
   connectEvents()
 
@@ -175,6 +281,20 @@ function startSync() {
       void refreshSnapshot()
     }
   }, 5000)
+
+  // Poll TTS status rapidly while Brain is booting mlx-audio or actively cloning/synthesizing,
+  // so voice samples and live process status bars stay accurate without manual refreshes.
+  ttsStatusTimer = window.setInterval(() => {
+    const st = ttsStatus.value
+    const needsLivePoll =
+      !st ||
+      (st.enabled && !st.available) ||
+      Boolean(st.busy) ||
+      (st.voice_samples === undefined)
+    if (needsLivePoll) {
+      void refreshTTSStatus()
+    }
+  }, 2500)
 }
 
 function stopSync() {
@@ -192,6 +312,10 @@ function stopSync() {
   if (pollTimer !== null) {
     window.clearInterval(pollTimer)
     pollTimer = null
+  }
+  if (ttsStatusTimer !== null) {
+    window.clearInterval(ttsStatusTimer)
+    ttsStatusTimer = null
   }
 }
 
@@ -304,6 +428,18 @@ export function useJorogumo() {
       return true
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to stop speech'
+      pushToast('danger', msg)
+      return false
+    }
+  }
+
+  async function resetConversation(): Promise<boolean> {
+    try {
+      await endConversation('admin-dashboard')
+      pushToast('info', 'Conversation ended. Next message starts fresh.')
+      return true
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to end conversation'
       pushToast('danger', msg)
       return false
     }
@@ -461,6 +597,132 @@ export function useJorogumo() {
     }
   }
 
+  async function addTool(payload: Partial<ToolConfig>): Promise<ToolConfig | null> {
+    try {
+      const created = await createTool(payload)
+      pushToast('success', `Created tool "${created.display_name || created.name}".`)
+      await refreshTools()
+      return created
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to create tool'
+      pushToast('danger', msg)
+      return null
+    }
+  }
+
+  async function saveTool(id: string, payload: Partial<ToolConfig>): Promise<ToolConfig | null> {
+    try {
+      const updated = await updateTool(id, payload)
+      pushToast('success', `Saved tool "${updated.display_name || updated.name}".`)
+      await refreshTools()
+      return updated
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save tool'
+      pushToast('danger', msg)
+      return null
+    }
+  }
+
+  async function setToolEnabled(id: string, enabled: boolean): Promise<ToolConfig | null> {
+    try {
+      const updated = await toggleTool(id, enabled)
+      pushToast('info', `${updated.display_name || updated.name} ${updated.is_enabled ? 'enabled' : 'disabled'}.`)
+      await refreshTools()
+      return updated
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to toggle tool'
+      pushToast('danger', msg)
+      return null
+    }
+  }
+
+  async function removeTool(id: string, name?: string): Promise<boolean> {
+    try {
+      await deleteTool(id)
+      pushToast('info', `Deleted tool${name ? ` "${name}"` : ''}.`)
+      await refreshTools()
+      return true
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete tool'
+      pushToast('danger', msg)
+      return false
+    }
+  }
+
+  async function runToolTest(id: string, args: Record<string, unknown>): Promise<ToolTestResult | null> {
+    try {
+      const res = await testTool(id, args)
+      await refreshTools()
+      return res
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to run tool test'
+      pushToast('danger', msg)
+      return null
+    }
+  }
+
+  async function addCommand(payload: Partial<CommandConfig>): Promise<CommandConfig | null> {
+    try {
+      const created = await createCommand(payload)
+      pushToast('success', `Created command "${created.display_name || created.name}".`)
+      await refreshCommands()
+      return created
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to create command'
+      pushToast('danger', msg)
+      return null
+    }
+  }
+
+  async function saveCommand(id: string, payload: Partial<CommandConfig>): Promise<CommandConfig | null> {
+    try {
+      const updated = await updateCommand(id, payload)
+      pushToast('success', `Saved command "${updated.display_name || updated.name}".`)
+      await refreshCommands()
+      return updated
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save command'
+      pushToast('danger', msg)
+      return null
+    }
+  }
+
+  async function setCommandEnabled(id: string, enabled: boolean): Promise<CommandConfig | null> {
+    try {
+      const updated = await toggleCommand(id, enabled)
+      pushToast('info', `${updated.display_name || updated.name} ${updated.is_enabled ? 'enabled' : 'disabled'}.`)
+      await refreshCommands()
+      return updated
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to toggle command'
+      pushToast('danger', msg)
+      return null
+    }
+  }
+
+  async function removeCommand(id: string, name?: string): Promise<boolean> {
+    try {
+      await deleteCommand(id)
+      pushToast('info', `Deleted command${name ? ` "${name}"` : ''}.`)
+      await refreshCommands()
+      return true
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete command'
+      pushToast('danger', msg)
+      return false
+    }
+  }
+
+  async function runCommandMatchTest(input: string): Promise<CommandMatchResult | null> {
+    try {
+      return await testCommandMatch(input)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to test command phrase'
+      pushToast('danger', msg)
+      return null
+    }
+  }
+
   return {
     snapshot,
     character,
@@ -471,7 +733,11 @@ export function useJorogumo() {
     utterances,
     emotions,
     states,
+    aiStatus,
     ttsStatus,
+    voiceSamples,
+    tools,
+    commands,
     connected,
     loading,
     errorMessage,
@@ -481,11 +747,16 @@ export function useJorogumo() {
     startSync,
     stopSync,
     refreshSnapshot,
+    refreshAIStatus,
     refreshTTSStatus,
+    refreshVoiceSamples,
+    refreshTools,
+    refreshCommands,
     resolveTargetName,
     speak,
     stopSpeaking,
     askAssistant,
+    resetConversation,
     changeExpression,
     saveConfig,
     selectCharacter,
@@ -494,6 +765,16 @@ export function useJorogumo() {
     duplicateLibraryCharacter,
     deleteLibraryCharacter,
     previewLibraryCharacter,
+    addTool,
+    saveTool,
+    setToolEnabled,
+    removeTool,
+    runToolTest,
+    addCommand,
+    saveCommand,
+    setCommandEnabled,
+    removeCommand,
+    runCommandMatchTest,
     dismissToast,
   }
 }

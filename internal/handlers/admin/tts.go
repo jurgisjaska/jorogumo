@@ -65,23 +65,6 @@ func (h *Admin) ttsPreview(c *echo.Context) error {
 	if voiceCfg == nil {
 		voiceCfg = activeChar.Voice
 	}
-	emotionCfg := payload.Emotion
-	if emotionCfg == nil {
-		emotionCfg = activeChar.Emotion
-	}
-
-	expr := strings.TrimSpace(payload.Expression)
-	if expr == "" && h.engine != nil {
-		previewChar := activeChar
-		if payload.DefaultExpression != "" {
-			previewChar.DefaultExpression = payload.DefaultExpression
-		}
-		if emotionCfg != nil {
-			previewChar.Emotion = emotionCfg
-		}
-		_, res := h.engine.DetectSpeechSegmentsForCharacter(c.Request().Context(), text, previewChar)
-		expr = res.Expression
-	}
 
 	provider := ""
 	voiceID := ""
@@ -99,19 +82,15 @@ func (h *Admin) ttsPreview(c *echo.Context) error {
 		}
 		fx = tts.ToFXProfile(voiceCfg.FX)
 	}
-	if emotionCfg != nil && emotionCfg.ModulateVoice && expr != "" {
-		speed, fx = tts.ModulateForEmotion(speed, fx, expr, emotionCfg.Expressiveness)
-	}
 
 	audioBytes, contentType, err := h.ttsService.Synthesize(c.Request().Context(), tts.SynthesizeRequest{
-		Provider:   provider,
-		Text:       text,
-		Voice:      voiceID,
-		RefAudio:   refAudio,
-		RefText:    refText,
-		Speed:      speed,
-		Expression: expr,
-		FX:         fx,
+		Provider: provider,
+		Text:     text,
+		Voice:    voiceID,
+		RefAudio: refAudio,
+		RefText:  refText,
+		Speed:    speed,
+		FX:       fx,
 	})
 	if err != nil {
 		return c.JSON(http.StatusBadGateway, api.Error(err.Error()))
@@ -230,7 +209,7 @@ func (h *Admin) sttTranscribe(c *echo.Context) error {
 				names = append(names, n)
 			}
 		}
-		names = append(names, "Jorogumo", "change to", "switch to", "talk demo")
+		names = append(names, "Jorogumo", "change to", "switch to", "play demo", "talk demo")
 		prompt = strings.Join(names, ", ") + "."
 	}
 

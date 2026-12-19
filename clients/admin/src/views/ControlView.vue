@@ -23,6 +23,7 @@ const {
   devices,
   emotions,
   states,
+  aiStatus,
   interactions,
   utterances,
   selectedTargetDeviceId,
@@ -31,6 +32,7 @@ const {
   speak,
   stopSpeaking,
   askAssistant,
+  resetConversation,
   changeExpression,
   selectCharacter,
 } = useJorogumo()
@@ -339,6 +341,38 @@ function segmentFlowLabel(item: { expression: string; segments?: { expression: s
                 <IconMessageChatbot :size="20" stroke-width="1.75" />
                 <span>Ask Assistant</span>
               </h2>
+              <div class="card-actions d-flex align-items-center gap-2">
+                <span
+                  class="badge"
+                  :class="
+                    ((character.model_provider && character.model_provider !== 'default'
+                      ? character.model_provider
+                      : aiStatus?.default_provider) === 'gemini')
+                      ? 'bg-blue-lt text-blue'
+                      : 'bg-secondary-lt text-secondary'
+                  "
+                >
+                  {{
+                    character.model_provider && character.model_provider !== 'default'
+                      ? character.model_provider
+                      : aiStatus?.default_provider || 'mock'
+                  }}
+                  ·
+                  {{
+                    character.model && character.model !== 'local-mock'
+                      ? character.model
+                      : aiStatus?.default_model || character.model || 'local-mock'
+                  }}
+                </span>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-outline-secondary"
+                  title="End current conversation and start a fresh history thread"
+                  @click="resetConversation()"
+                >
+                  New chat
+                </button>
+              </div>
             </div>
             <form class="card-body" @submit.prevent="handleChatSubmit">
               <label class="form-label" for="chat-message">

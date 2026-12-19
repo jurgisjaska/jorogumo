@@ -111,11 +111,13 @@ type (
 		Model          string          `json:"model,omitempty"`
 		LatencyMs      int64           `json:"latency_ms,omitempty"`
 		Interrupt      bool            `json:"interrupt"`
+		ExpectFollowUp bool            `json:"expect_follow_up,omitempty"`
 		CreatedAt      time.Time       `json:"created_at"`
 	}
 
 	// SpeechState exposes the live speech sequence cursor and recent utterances for device playback.
 	SpeechState struct {
+		InitialID  uint64            `json:"initial_id,omitempty"`
 		LatestID   uint64            `json:"latest_id"`
 		StopSeq    uint64            `json:"stop_seq"`
 		Utterances []SpeechUtterance `json:"utterances"`
@@ -159,19 +161,21 @@ type (
 
 	// State is a concurrency-safe store for on-the-fly configuration updates and live telemetry.
 	State struct {
-		mu           sync.RWMutex
-		startedAt    time.Time
-		character    CharacterConfig
-		characters   []CharacterConfig
-		devices      map[string]DeviceHeartbeat
-		interactions []InteractionLog
-		speechSeq    uint64
-		stopSeq      uint64
-		utterances   []SpeechUtterance
-		subscribers  map[uint64]chan struct{}
-		nextSubID    uint64
-		done         chan struct{}
-		closeOnce    sync.Once
+		mu              sync.RWMutex
+		startedAt       time.Time
+		character       CharacterConfig
+		characters      []CharacterConfig
+		devices         map[string]DeviceHeartbeat
+		interactions    []InteractionLog
+		bootSpeechSeq   uint64
+		speechSeq       uint64
+		stopSeq         uint64
+		utterances      []SpeechUtterance
+		onSpeechPersist func(characterID string, utterance SpeechUtterance)
+		subscribers     map[uint64]chan struct{}
+		nextSubID       uint64
+		done            chan struct{}
+		closeOnce       sync.Once
 	}
 )
 
@@ -389,6 +393,78 @@ func NormalizeTargetDeviceID(target string) string {
 	return trimmed
 }
 
+// SetSpeechPersistence registers a callback invoked after every EnqueueSpeech so the Brain
+// can persist each newly spoken utterance to MariaDB without holding State locks during DB I/O.
+func (s *State) SetSpeechPersistence(fn func(characterID string, utterance SpeechUtterance)) {
+	s.mu.Lock()
+	s.onSpeechPersist = fn
+	s.mu.Unlock()
+}
+
+// LoadSpeechHistory hydrates historical utterances on startup (typically from MariaDB) and advances
+// the boot speech watermark so connected devices do not auto-replay pre-restart utterances.
+func (s *State) LoadSpeechHistory(entries []SpeechUtterance) {
+	if len(entries) == 0 {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(entries) > maxSpeechHistory {
+		entries = entries[len(entries)-maxSpeechHistory:]
+	}
+
+	loaded := make([]SpeechUtterance, 0, len(entries))
+	var maxID uint64
+	for _, raw := range entries {
+		u := cloneUtteranceForHistory(raw)
+		if strings.TrimSpace(u.Text) == "" {
+			continue
+		}
+		if u.ID <= maxID {
+			maxID++
+			u.ID = maxID
+		} else {
+			maxID = u.ID
+		}
+		loaded = append(loaded, u)
+	}
+	if len(loaded) == 0 {
+		return
+	}
+
+	s.utterances = loaded
+	s.speechSeq = maxID
+	s.bootSpeechSeq = maxID
+	s.notifyLocked()
+}
+
+func cloneUtteranceForHistory(src SpeechUtterance) SpeechUtterance {
+	u := src
+	u.Text = strings.TrimSpace(u.Text)
+	u.AudioURL = ""
+	if len(src.Segments) > 0 {
+		segs := make([]SpeechSegment, len(src.Segments))
+		for i, seg := range src.Segments {
+			segs[i] = SpeechSegment{
+				Text:       strings.TrimSpace(seg.Text),
+				Expression: seg.Expression,
+			}
+		}
+		u.Segments = segs
+	}
+	if src.Voice != nil {
+		v := *src.Voice
+		if src.Voice.FX != nil {
+			fx := *src.Voice.FX
+			v.FX = &fx
+		}
+		u.Voice = &v
+	}
+	return u
+}
+
 // EnqueueSpeech appends a spoken utterance for connected devices to read aloud.
 func (s *State) EnqueueSpeech(utterance SpeechUtterance) SpeechUtterance {
 	text := strings.TrimSpace(utterance.Text)
@@ -397,7 +473,6 @@ func (s *State) EnqueueSpeech(utterance SpeechUtterance) SpeechUtterance {
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	s.speechSeq++
 	utterance.ID = s.speechSeq
@@ -445,7 +520,20 @@ func (s *State) EnqueueSpeech(utterance SpeechUtterance) SpeechUtterance {
 	if len(s.utterances) > maxSpeechHistory {
 		s.utterances = s.utterances[len(s.utterances)-maxSpeechHistory:]
 	}
+
+	persistFn := s.onSpeechPersist
+	persistCharID := s.character.ID
+	var persistCopy SpeechUtterance
+	if persistFn != nil {
+		persistCopy = cloneUtteranceForHistory(utterance)
+	}
+
 	s.notifyLocked()
+	s.mu.Unlock()
+
+	if persistFn != nil {
+		persistFn(persistCharID, persistCopy)
+	}
 
 	return utterance
 }
@@ -519,6 +607,24 @@ func (s *State) RecordInteraction(entry InteractionLog) {
 	s.notifyLocked()
 }
 
+// LoadInteractions replaces the in-memory interaction buffer (typically hydrated from MariaDB on startup).
+func (s *State) LoadInteractions(entries []InteractionLog) {
+	if len(entries) == 0 {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(entries) > maxInteractionHistory {
+		entries = entries[len(entries)-maxInteractionHistory:]
+	}
+	loaded := make([]InteractionLog, len(entries))
+	copy(loaded, entries)
+	s.interactions = loaded
+	s.notifyLocked()
+}
+
 // Snapshot returns a thread-safe copy of live config, connected devices, recent interactions, and speech state.
 func (s *State) Snapshot() Snapshot {
 	s.mu.RLock()
@@ -576,6 +682,7 @@ func (s *State) Snapshot() Snapshot {
 		Devices:      devices,
 		Interactions: interactions,
 		Speech: SpeechState{
+			InitialID:  s.bootSpeechSeq,
 			LatestID:   s.speechSeq,
 			StopSeq:    s.stopSeq,
 			Utterances: utterances,

@@ -164,7 +164,28 @@ func TestServiceBootstrapPersistenceAndActivation(t *testing.T) {
 
 	assert.Equal(t, "J.A.R.V.I.S.", freshState.Character().Name)
 	assert.Equal(t, "en-GB", freshState.Character().Voice.Lang)
+	assert.Equal(t, "jarvis", freshState.Character().Voice.FX.Preset)
+	require.NotNil(t, freshState.Character().Emotion)
+	assert.Equal(t, "skeptical", freshState.Character().Emotion.Remap["angry"])
 	assert.Contains(t, freshState.Character().Prompts["greeting"], "Good day, sir")
+
+	// Voice cloning ref_audio and ref_text persist across simulated Brain restarts.
+	rocky, ok := freshSvc.Get("rocky")
+	require.True(t, ok)
+	rocky.Voice.Engine = runtime.VoiceEngineTTS
+	rocky.Voice.RefAudio = "rockyvoice-james.wav"
+	rocky.Voice.RefText = "Amaze, amaze, amaze!"
+	_, err = freshSvc.Update(rocky.ID, rocky)
+	require.NoError(t, err)
+
+	restartedState := runtime.CreateState("local-mock")
+	restartedSvc := CreateService(restartedState, charRepo, promptRepo, hw)
+	require.NoError(t, restartedSvc.Bootstrap())
+	reloadedRocky, ok := restartedSvc.Get("rocky")
+	require.True(t, ok)
+	require.NotNil(t, reloadedRocky.Voice)
+	assert.Equal(t, "rockyvoice-james.wav", reloadedRocky.Voice.RefAudio)
+	assert.Equal(t, "Amaze, amaze, amaze!", reloadedRocky.Voice.RefText)
 
 	// Create, duplicate, update, and delete persist cleanly.
 	created, err := freshSvc.Create(context.Background(), runtime.CharacterConfig{

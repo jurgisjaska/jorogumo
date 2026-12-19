@@ -12,6 +12,12 @@
   z-index: 1090;
 }
 
+/* Keep Tabler selects crisp without Chromium's extra native picker arrow */
+.form-select {
+  appearance: none;
+  -webkit-appearance: none;
+}
+
 /* Native modal dialog scroll containment and backdrop styling (Modern Web Guidance) */
 dialog.confirm-dialog {
   padding: 0;

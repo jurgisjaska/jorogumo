@@ -28,6 +28,7 @@ type (
 		FindByKey(key string) (*Setting, error)
 		Create(entity *Setting) error
 		Update(entity *Setting) error
+		UpsertByKey(key, value, description string) error
 	}
 
 	// Repository manages Setting data in MariaDB.
@@ -41,10 +42,16 @@ func CreateSetting(d *sqlx.DB) *Repository {
 	return &Repository{database: d}
 }
 
+const settingSelectColumns = `
+	id, setting_key, setting_value,
+	COALESCE(description, '') AS description,
+	created_at, updated_at, deleted_at
+`
+
 // Find fetches a single non-deleted Setting by UUID.
 func (r *Repository) Find(id uuid.UUID) (*Setting, error) {
 	var item Setting
-	err := r.database.Get(&item, `SELECT * FROM settings WHERE id = ? AND deleted_at IS NULL`, id)
+	err := r.database.Get(&item, `SELECT `+settingSelectColumns+` FROM settings WHERE id = ? AND deleted_at IS NULL`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +61,7 @@ func (r *Repository) Find(id uuid.UUID) (*Setting, error) {
 // FindByKey fetches a single non-deleted Setting by key.
 func (r *Repository) FindByKey(key string) (*Setting, error) {
 	var item Setting
-	err := r.database.Get(&item, `SELECT * FROM settings WHERE setting_key = ? AND deleted_at IS NULL`, key)
+	err := r.database.Get(&item, `SELECT `+settingSelectColumns+` FROM settings WHERE setting_key = ? AND deleted_at IS NULL`, key)
 	if err != nil {
 		return nil, err
 	}
@@ -89,5 +96,20 @@ func (r *Repository) Update(entity *Setting) error {
 		    updated_at = :updated_at
 		WHERE id = :id AND deleted_at IS NULL
 	`, entity)
+	return err
+}
+
+// UpsertByKey creates or updates a setting keyed by setting_key.
+func (r *Repository) UpsertByKey(key, value, description string) error {
+	now := time.Now().UTC()
+	_, err := r.database.Exec(`
+		INSERT INTO settings (id, setting_key, setting_value, description, created_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON DUPLICATE KEY UPDATE
+			setting_value = VALUES(setting_value),
+			description = VALUES(description),
+			deleted_at = NULL,
+			updated_at = ?
+	`, uuid.New(), key, value, description, now, now)
 	return err
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/jurgisjaska/jorogumo/internal/commands"
 	"github.com/jurgisjaska/jorogumo/internal/hardware"
 	"github.com/jurgisjaska/jorogumo/internal/runtime"
 )
@@ -16,91 +17,155 @@ const (
 )
 
 type devCommandResult struct {
-	Character  runtime.CharacterConfig
-	Reply      string
-	Expression string
-	ToolName   string
+	Character      runtime.CharacterConfig
+	Reply          string
+	Expression     string
+	ToolName       string
+	Silent         bool
+	EndSession     bool
+	ExpectFollowUp *bool
 }
 
-// tryHandleDevCommand checks whether the incoming message matches a predefined
-// non-AI development command ("change to <character>", "talk demo").
+// IsStopConversationCommand reports whether the spoken or typed message explicitly asks
+// to stop listening and end the current conversation.
+func IsStopConversationCommand(rawMessage string) bool {
+	return isStopConversationCommand(normalizeCommandText(rawMessage))
+}
+
+// EndsWithQuestion reports whether a reply ends with a question mark (ignoring trailing quotes or brackets).
+func EndsWithQuestion(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	trimmed = strings.TrimRight(trimmed, "\"'”’)]} \t\r\n")
+	return strings.HasSuffix(trimmed, "?") || strings.HasSuffix(trimmed, "？")
+}
+
+// tryHandleDevCommand checks whether the incoming message matches an enabled instant
+// pre-LLM command in the command registry ("stop", "play demo", "change to <character>", or custom commands).
 func (e *Engine) tryHandleDevCommand(ctx context.Context, rawMessage string) (*devCommandResult, bool) {
-	cleaned := normalizeCommandText(rawMessage)
-	if cleaned == "" {
+	if e.commands == nil {
+		e.commands = commands.CreateDefaultRegistry()
+	}
+
+	active := e.state.Character()
+	aliases := []string{active.Name, active.Slug}
+	match, ok := e.commands.Match(rawMessage, aliases)
+	if !ok || match.Command == nil {
 		return nil, false
 	}
 
-	if isTalkDemoCommand(cleaned) {
-		cfg := e.state.Character()
+	cmd := match.Command
+	switch cmd.ActionType {
+	case commands.ActionStopConversation:
+		e.state.StopSpeech()
+		noFollowUp := false
 		return &devCommandResult{
-			Character: cfg,
-			Reply:     demoParagraphForCharacter(cfg),
+			Character:      active,
+			Reply:          "",
+			Expression:     hardware.ExpressionIdle,
+			ToolName:       "dev_stop_conversation",
+			Silent:         true,
+			EndSession:     true,
+			ExpectFollowUp: &noFollowUp,
+		}, true
+
+	case commands.ActionPlayDemo:
+		reply := strings.TrimSpace(cmd.ReplyTemplate)
+		if reply == "" {
+			reply = demoParagraphForCharacter(active)
+		}
+		return &devCommandResult{
+			Character: active,
+			Reply:     reply,
 			ToolName:  "dev_talk_demo",
 		}, true
-	}
 
-	if targetQuery, ok := parseChangeCharacterCommand(cleaned); ok {
+	case commands.ActionSwitchCharacter:
+		targetQuery := strings.TrimSpace(match.Argument)
+		targetQuery = strings.TrimPrefix(targetQuery, "the ")
+		targetQuery = strings.TrimPrefix(targetQuery, "character ")
+		targetQuery = strings.TrimSpace(targetQuery)
+		if targetQuery == "" {
+			return nil, false
+		}
 		return e.executeChangeCharacterCommand(ctx, targetQuery), true
+
+	case commands.ActionSpeak:
+		reply := strings.ReplaceAll(cmd.ReplyTemplate, "{{argument}}", match.Argument)
+		reply = strings.TrimSpace(reply)
+		return &devCommandResult{
+			Character:  active,
+			Reply:      reply,
+			Expression: cmd.TargetExpression,
+			ToolName:   "cmd_" + cmd.Name,
+		}, true
+
+	case commands.ActionSetExpression:
+		expr := hardware.NormalizeExpression(cmd.TargetExpression)
+		reply := strings.TrimSpace(strings.ReplaceAll(cmd.ReplyTemplate, "{{argument}}", match.Argument))
+		return &devCommandResult{
+			Character:  active,
+			Reply:      reply,
+			Expression: expr,
+			ToolName:   "cmd_" + cmd.Name,
+			Silent:     reply == "",
+		}, true
+
+	case commands.ActionRunTool:
+		if e.tools == nil {
+			return &devCommandResult{
+				Character:  active,
+				Reply:      fmt.Sprintf("Tool %s is unavailable.", cmd.TargetToolName),
+				Expression: hardware.ExpressionSad,
+				ToolName:   cmd.TargetToolName,
+			}, true
+		}
+		var args map[string]any
+		if strings.TrimSpace(match.Argument) != "" {
+			args = map[string]any{"input": match.Argument, "argument": match.Argument}
+		}
+		out, err := e.tools.Execute(ctx, cmd.TargetToolName, args)
+		if err != nil {
+			return &devCommandResult{
+				Character:  active,
+				Reply:      fmt.Sprintf("Command %s failed: %v", cmd.DisplayName, err),
+				Expression: hardware.ExpressionSad,
+				ToolName:   cmd.TargetToolName,
+			}, true
+		}
+		reply := out
+		if tmpl := strings.TrimSpace(cmd.ReplyTemplate); tmpl != "" {
+			reply = strings.ReplaceAll(tmpl, "{{output}}", out)
+			reply = strings.ReplaceAll(reply, "{{argument}}", match.Argument)
+		}
+		return &devCommandResult{
+			Character:  active,
+			Reply:      reply,
+			Expression: cmd.TargetExpression,
+			ToolName:   cmd.TargetToolName,
+		}, true
 	}
 
 	return nil, false
 }
 
 func normalizeCommandText(raw string) string {
-	var b strings.Builder
-	lastSpace := true
-	for _, r := range strings.ToLower(strings.TrimSpace(raw)) {
-		switch {
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
-			b.WriteRune(r)
-			lastSpace = false
-		case !lastSpace:
-			b.WriteByte(' ')
-			lastSpace = true
-		}
-	}
-	cleaned := strings.TrimSpace(b.String())
-
-	// Strip optional leading filler words commonly captured by voice wake/STT.
-	for _, prefix := range []string{"please ", "can you ", "could you ", "hey ", "ok ", "okay "} {
-		if strings.HasPrefix(cleaned, prefix) {
-			cleaned = strings.TrimSpace(strings.TrimPrefix(cleaned, prefix))
-		}
-	}
-	return cleaned
+	return commands.NormalizeText(raw)
 }
 
-func isTalkDemoCommand(cleaned string) bool {
+func isStopConversationCommand(cleaned string) bool {
 	switch cleaned {
-	case "talk demo", "demo talk", "play demo", "voice demo", "run demo", "demo response", "demo":
+	case "stop",
+		"stop listening",
+		"stop talking",
+		"stop speaking",
+		"stop conversation",
+		"stop the conversation",
+		"end conversation",
+		"end the conversation",
+		"cancel":
 		return true
 	}
-	return strings.HasPrefix(cleaned, "talk demo ") ||
-		strings.HasPrefix(cleaned, "play demo ") ||
-		strings.HasSuffix(cleaned, " talk demo")
-}
-
-func parseChangeCharacterCommand(cleaned string) (string, bool) {
-	prefixes := []string{
-		"change character to ",
-		"switch character to ",
-		"change voice to ",
-		"switch voice to ",
-		"change to ",
-		"switch to ",
-	}
-	for _, prefix := range prefixes {
-		if strings.HasPrefix(cleaned, prefix) {
-			target := strings.TrimSpace(strings.TrimPrefix(cleaned, prefix))
-			target = strings.TrimPrefix(target, "the ")
-			target = strings.TrimPrefix(target, "character ")
-			target = strings.TrimSpace(target)
-			if target != "" {
-				return target, true
-			}
-		}
-	}
-	return "", false
+	return false
 }
 
 func (e *Engine) executeChangeCharacterCommand(ctx context.Context, targetQuery string) *devCommandResult {
@@ -257,39 +322,12 @@ func demoParagraphForCharacter(cfg runtime.CharacterConfig) string {
 	if custom := strings.TrimSpace(cfg.Prompts["demo"]); custom != "" {
 		return custom
 	}
-
-	key := compactAlphaNum(cfg.Slug)
-	if key == "" {
-		key = compactAlphaNum(cfg.Name)
+	if greeting := strings.TrimSpace(cfg.Prompts["greeting"]); greeting != "" {
+		return greeting
 	}
-
-	switch {
-	case strings.Contains(key, "rocky"):
-		return "Amaze! You want a full voice and emotion demo, friend, question? " +
-			"Let me check all systems — sensors are green, memory is solid, and my math is good good good! " +
-			"Earlier I was worried the hull telemetry looked strange, which made me a little sad, but it turned out to be just a loose cable. " +
-			"Haha, classic human engineering! Anyway, everything is working great now and I am proud of our team. Ready for the next big problem, question?"
-	case strings.Contains(key, "tars"):
-		return "Running voice and tactical diagnostics demo. " +
-			"All primary systems are nominal, hull integrity is one hundred percent, and my humor setting remains firmly at seventy-five percent. " +
-			"I would deliver an inspiring monologue about human ambition, but my honesty parameter prevents me from overlooking your desk cable management. " +
-			"Still, I have to admit we make a pretty capable crew. Give me the mission and I will get it done."
-	case strings.Contains(key, "jarvis"):
-		return "Good day, sir. Initiating a full vocal and emotional calibration demonstration. " +
-			"All local neural synthesis pipelines, telemetry monitors, and interface subroutines are operating within optimal parameters. " +
-			"I did note a minor anomaly earlier, which briefly concerned me, though it proved to be entirely harmless. " +
-			"I must say, the current configuration is performing rather splendidly — even if you do insist on pushing the hardware to its limits. How may I be of service?"
-	default:
-		name := strings.TrimSpace(cfg.Name)
-		if name == "" {
-			name = "Jorogumo"
-		}
-		return fmt.Sprintf(
-			"Hello! This is %s running a full voice and expression demonstration. "+
-				"All connected systems are online and responding smoothly. "+
-				"I am curious about what we will build next, genuinely happy to be working with you, and proud of how far this setup has come. "+
-				"Whenever you are ready, just tell me what to do next!",
-			name,
-		)
+	name := strings.TrimSpace(cfg.Name)
+	if name == "" {
+		name = "Jorogumo"
 	}
+	return fmt.Sprintf("Hello! This is %s. Add a custom demo script in Character Library to customize this demo.", name)
 }

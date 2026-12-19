@@ -3,10 +3,14 @@ package assistant
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jurgisjaska/jorogumo/internal/ai"
+	"github.com/jurgisjaska/jorogumo/internal/commands"
+	"github.com/jurgisjaska/jorogumo/internal/conversations"
 	"github.com/jurgisjaska/jorogumo/internal/emotion"
 	"github.com/jurgisjaska/jorogumo/internal/hardware"
 	"github.com/jurgisjaska/jorogumo/internal/runtime"
@@ -14,7 +18,10 @@ import (
 	"github.com/jurgisjaska/jorogumo/internal/tts"
 )
 
-const maxToolRounds = 3
+const (
+	maxToolRounds   = 3
+	maxHistoryTurns = 10
+)
 
 type (
 	// ChatRequest represents an incoming user prompt from a device or the admin dashboard.
@@ -26,13 +33,14 @@ type (
 
 	// ChatResponse represents the assistant's reply, active expression, and any executed tools.
 	ChatResponse struct {
-		Character  string   `json:"character"`
-		Reply      string   `json:"reply"`
-		Expression string   `json:"expression"`
-		ToolsUsed  []string `json:"tools_used,omitempty"`
-		Provider   string   `json:"provider"`
-		Model      string   `json:"model"`
-		LatencyMs  int64    `json:"latency_ms"`
+		Character      string   `json:"character"`
+		Reply          string   `json:"reply"`
+		Expression     string   `json:"expression"`
+		ToolsUsed      []string `json:"tools_used,omitempty"`
+		Provider       string   `json:"provider"`
+		Model          string   `json:"model"`
+		LatencyMs      int64    `json:"latency_ms"`
+		ExpectFollowUp bool     `json:"expect_follow_up,omitempty"`
 	}
 
 	// CharacterActivator activates a library character by ID or slug without speaking a duplicate greeting.
@@ -42,11 +50,18 @@ type (
 	Engine struct {
 		provider           ai.Provider
 		tools              *tools.Registry
+		commands           *commands.Registry
 		hardware           hardware.Controller
 		state              *runtime.State
 		emotionDetector    emotion.Detector
 		ttsService         *tts.Service
 		characterActivator CharacterActivator
+		conversations      *conversations.Service
+
+		historyMu            sync.Mutex
+		historyCharID        string
+		activeConversationID string
+		history              []ai.Message
 	}
 )
 
@@ -55,8 +70,16 @@ func CreateEngine(provider ai.Provider, registry *tools.Registry, controller har
 	return &Engine{
 		provider: provider,
 		tools:    registry,
+		commands: commands.CreateDefaultRegistry(),
 		hardware: controller,
 		state:    state,
+	}
+}
+
+// SetCommandRegistry attaches an admin-manageable instant command Registry.
+func (e *Engine) SetCommandRegistry(registry *commands.Registry) {
+	if registry != nil {
+		e.commands = registry
 	}
 }
 
@@ -73,6 +96,47 @@ func (e *Engine) SetTTSService(service *tts.Service) {
 // SetCharacterActivator attaches a persistence-aware character switch callback (e.g. characters.Service.Activate).
 func (e *Engine) SetCharacterActivator(activator CharacterActivator) {
 	e.characterActivator = activator
+}
+
+// SetConversationService attaches an optional MariaDB-backed conversation persistence service.
+func (e *Engine) SetConversationService(service *conversations.Service) {
+	e.conversations = service
+}
+
+// BootstrapHistory restores recent interaction history into runtime.State and hydrates
+// the active character's ongoing conversation context from the database if available.
+func (e *Engine) BootstrapHistory() error {
+	if e.conversations == nil || !e.conversations.Enabled() {
+		return nil
+	}
+
+	if interactions, err := e.conversations.LoadRecentInteractions(50); err != nil {
+		return err
+	} else if len(interactions) > 0 && e.state != nil {
+		e.state.LoadInteractions(interactions)
+	}
+
+	if speechHistory, err := e.conversations.LoadSpeechHistory(25); err != nil {
+		slog.Warn("failed loading persisted speech history", "error", err)
+	} else if len(speechHistory) > 0 && e.state != nil {
+		e.state.LoadSpeechHistory(speechHistory)
+	}
+
+	if e.state != nil {
+		active := e.state.Character()
+		if active.ID != "" {
+			convID, history, err := e.conversations.ActiveConversation(active.ID, maxHistoryTurns)
+			if err != nil {
+				return err
+			}
+			e.historyMu.Lock()
+			e.historyCharID = active.ID
+			e.activeConversationID = convID
+			e.history = history
+			e.historyMu.Unlock()
+		}
+	}
+	return nil
 }
 
 // EmotionProfileForCharacter builds an emotion.Profile from a character's emotion settings and resting baseline.
@@ -138,24 +202,19 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error
 	start := time.Now()
 	cfg := e.state.Character()
 
-	_ = e.setExpression(ctx, hardware.ExpressionThinking)
-
-	systemPrompt := buildSystemPrompt(cfg)
-	messages := []ai.Message{
-		{Role: ai.RoleUser, Content: req.Message},
-	}
-
-	var toolDefs []ai.ToolDefinition
-	if e.tools != nil {
-		toolDefs = e.tools.Definitions()
-	}
-
 	var resp ai.Response
 	var toolsUsed []string
+	var expectFollowUpOverride *bool
+	isEndSession := false
+	promptChars := 0
 
 	if cmdRes, handled := e.tryHandleDevCommand(ctx, req.Message); handled {
 		cfg = cmdRes.Character
-		systemPrompt = buildSystemPrompt(cfg)
+		expectFollowUpOverride = cmdRes.ExpectFollowUp
+		isEndSession = cmdRes.EndSession
+		if isEndSession {
+			e.closePersistedConversation(cfg.ID, req.DeviceID, req.Message)
+		}
 		resp = ai.Response{
 			Content:    cmdRes.Reply,
 			Expression: cmdRes.Expression,
@@ -166,9 +225,21 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error
 			toolsUsed = []string{cmdRes.ToolName}
 		}
 	} else {
+		_ = e.setExpression(ctx, hardware.ExpressionThinking)
+
+		systemPrompt := buildSystemPrompt(cfg)
+		promptChars = len(systemPrompt)
+		messages := e.buildMessages(cfg.ID, req.Message)
+
+		var toolDefs []ai.ToolDefinition
+		if e.tools != nil {
+			toolDefs = e.tools.Definitions()
+		}
+
 		for round := 0; round < maxToolRounds; round++ {
 			var err error
 			resp, err = e.provider.Generate(ctx, ai.Request{
+				Provider:     cfg.ModelProvider,
 				Model:        cfg.Model,
 				SystemPrompt: systemPrompt,
 				Temperature:  cfg.Temperature,
@@ -176,7 +247,19 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error
 				Tools:        toolDefs,
 			})
 			if err != nil {
-				_ = e.setExpression(ctx, hardware.ExpressionIdle)
+				_ = e.setExpression(ctx, hardware.ExpressionSad)
+				e.state.RecordInteraction(runtime.InteractionLog{
+					Timestamp:   time.Now().UTC(),
+					DeviceID:    req.DeviceID,
+					UserInput:   req.Message,
+					Response:    fmt.Sprintf("[error] %v", err),
+					Expression:  hardware.ExpressionSad,
+					ToolsUsed:   toolsUsed,
+					PromptChars: len(systemPrompt),
+					Provider:    cfg.ModelProvider,
+					Model:       cfg.Model,
+					LatencyMs:   time.Since(start).Milliseconds(),
+				})
 				return ChatResponse{}, err
 			}
 
@@ -199,16 +282,23 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error
 				messages = append(messages, ai.Message{
 					Role:       ai.RoleTool,
 					ToolCallID: call.ID,
+					ToolName:   call.Name,
 					Content:    output,
 				})
 			}
+		}
+
+		if strings.TrimSpace(resp.Content) != "" {
+			e.appendHistory(cfg.ID, req.Message, resp.Content)
 		}
 	}
 
 	profile := EmotionProfileForCharacter(cfg)
 	expression := hardware.ExpressionSpeaking
 	rawExpr := strings.TrimSpace(resp.Expression)
-	if rawExpr != "" {
+	if isEndSession {
+		expression = hardware.ExpressionIdle
+	} else if rawExpr != "" {
 		expression = hardware.NormalizeExpression(rawExpr)
 		if expression != hardware.ExpressionSpeaking {
 			shaped := emotion.ApplyProfile(emotion.Result{
@@ -234,6 +324,11 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error
 		expression = profile.BaselineExpression()
 	}
 
+	expectFollowUp := EndsWithQuestion(resp.Content)
+	if expectFollowUpOverride != nil {
+		expectFollowUp = *expectFollowUpOverride
+	}
+
 	initialExpr := expression
 	if len(speechSegments) > 0 && speechSegments[0].Expression != "" {
 		initialExpr = speechSegments[0].Expression
@@ -254,38 +349,61 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error
 				DeviceID:       req.DeviceID,
 				TargetDeviceID: req.TargetDeviceID,
 				Heard:          strings.TrimSpace(req.Message),
-				PromptChars:    len(systemPrompt),
+				PromptChars:    promptChars,
 				Provider:       resp.Provider,
 				Model:          resp.Model,
 				LatencyMs:      latencyMs,
 				Interrupt:      true,
+				ExpectFollowUp: expectFollowUp,
 			}
 			tts.AttachUtteranceAudio(ctx, e.ttsService, &utterance, cfg.Voice, cfg.Emotion, "/admin/tts/audio")
 			e.state.EnqueueSpeech(utterance)
 		}
 	}
 
+	loggedResponse := resp.Content
+	if isEndSession && strings.TrimSpace(loggedResponse) == "" {
+		loggedResponse = "(conversation ended)"
+	}
+
+	now := time.Now().UTC()
+	if !isEndSession && strings.TrimSpace(resp.Content) != "" {
+		e.persistTurn(cfg.ID, conversations.TurnRecord{
+			DeviceID:    req.DeviceID,
+			UserInput:   req.Message,
+			Response:    resp.Content,
+			Expression:  expression,
+			Provider:    resp.Provider,
+			Model:       resp.Model,
+			ToolsUsed:   toolsUsed,
+			LatencyMs:   latencyMs,
+			PromptChars: promptChars,
+			Timestamp:   now,
+		})
+	}
+
 	e.state.RecordInteraction(runtime.InteractionLog{
-		Timestamp:   time.Now().UTC(),
+		Timestamp:   now,
 		DeviceID:    req.DeviceID,
 		UserInput:   req.Message,
-		Response:    resp.Content,
+		Response:    loggedResponse,
 		Expression:  expression,
 		ToolsUsed:   toolsUsed,
-		PromptChars: len(systemPrompt),
+		PromptChars: promptChars,
 		Provider:    resp.Provider,
 		Model:       resp.Model,
 		LatencyMs:   latencyMs,
 	})
 
 	return ChatResponse{
-		Character:  cfg.Name,
-		Reply:      resp.Content,
-		Expression: expression,
-		ToolsUsed:  toolsUsed,
-		Provider:   resp.Provider,
-		Model:      resp.Model,
-		LatencyMs:  latencyMs,
+		Character:      cfg.Name,
+		Reply:          resp.Content,
+		Expression:     expression,
+		ToolsUsed:      toolsUsed,
+		Provider:       resp.Provider,
+		Model:          resp.Model,
+		LatencyMs:      latencyMs,
+		ExpectFollowUp: expectFollowUp,
 	}, nil
 }
 
@@ -295,6 +413,156 @@ func (e *Engine) setExpression(ctx context.Context, expression string) error {
 		return e.hardware.SetExpression(ctx, expression)
 	}
 	return nil
+}
+
+// ClearHistory resets the short-term conversational memory buffer.
+func (e *Engine) ClearHistory() {
+	e.historyMu.Lock()
+	defer e.historyMu.Unlock()
+	e.history = nil
+	e.activeConversationID = ""
+	e.historyCharID = ""
+}
+
+// ClearHistoryIfConversation resets in-memory history if it belongs to the deleted conversationID.
+func (e *Engine) ClearHistoryIfConversation(conversationID string) {
+	trimmed := strings.TrimSpace(conversationID)
+	if trimmed == "" {
+		return
+	}
+	e.historyMu.Lock()
+	defer e.historyMu.Unlock()
+	if e.activeConversationID == trimmed {
+		e.history = nil
+		e.activeConversationID = ""
+	}
+}
+
+// EndConversation stops any active speech, clears short-term memory, closes the persisted conversation,
+// returns the face to idle, and records the end-of-conversation event in the interaction log.
+func (e *Engine) EndConversation(ctx context.Context, deviceID, userInput string) {
+	active := e.state.Character()
+	e.closePersistedConversation(active.ID, deviceID, userInput)
+	e.state.StopSpeech()
+	_ = e.setExpression(ctx, hardware.ExpressionIdle)
+
+	heard := strings.TrimSpace(userInput)
+	if heard == "" {
+		heard = "stop"
+	}
+	e.state.RecordInteraction(runtime.InteractionLog{
+		Timestamp:  time.Now().UTC(),
+		DeviceID:   strings.TrimSpace(deviceID),
+		UserInput:  heard,
+		Response:   "(conversation ended)",
+		Expression: hardware.ExpressionIdle,
+		ToolsUsed:  []string{"dev_stop_conversation"},
+		Provider:   devCommandProvider,
+		Model:      devCommandModel,
+	})
+}
+
+func (e *Engine) closePersistedConversation(characterID, deviceID, userInput string) {
+	e.historyMu.Lock()
+	convID := ""
+	if e.historyCharID == characterID || characterID == "" {
+		convID = e.activeConversationID
+	}
+	e.history = nil
+	e.activeConversationID = ""
+	e.historyCharID = characterID
+	e.historyMu.Unlock()
+
+	if e.conversations != nil && e.conversations.Enabled() {
+		if err := e.conversations.EndConversation(characterID, convID, deviceID, userInput); err != nil {
+			slog.Warn("failed persisting conversation end marker", "character_id", characterID, "error", err)
+		}
+	}
+}
+
+func (e *Engine) persistTurn(characterID string, turn conversations.TurnRecord) {
+	if e.conversations == nil || !e.conversations.Enabled() {
+		return
+	}
+
+	e.historyMu.Lock()
+	convID := ""
+	if e.historyCharID == characterID {
+		convID = e.activeConversationID
+	}
+	e.historyMu.Unlock()
+
+	savedConvID, err := e.conversations.RecordTurn(characterID, convID, turn)
+	if err != nil {
+		slog.Warn("failed persisting conversation turn to database", "character_id", characterID, "error", err)
+		return
+	}
+
+	if savedConvID != "" {
+		e.historyMu.Lock()
+		if e.historyCharID == "" || e.historyCharID == characterID {
+			e.historyCharID = characterID
+			e.activeConversationID = savedConvID
+		}
+		e.historyMu.Unlock()
+	}
+}
+
+func (e *Engine) buildMessages(characterID, userMessage string) []ai.Message {
+	e.historyMu.Lock()
+	needsLoad := characterID != "" && e.historyCharID != characterID
+	if needsLoad {
+		e.history = nil
+		e.activeConversationID = ""
+		e.historyCharID = characterID
+	}
+	e.historyMu.Unlock()
+
+	if needsLoad && e.conversations != nil && e.conversations.Enabled() {
+		convID, loaded, err := e.conversations.ActiveConversation(characterID, maxHistoryTurns)
+		if err != nil {
+			slog.Warn("failed loading persisted conversation history", "character_id", characterID, "error", err)
+		} else {
+			e.historyMu.Lock()
+			if e.historyCharID == characterID && len(e.history) == 0 {
+				e.activeConversationID = convID
+				e.history = loaded
+			}
+			e.historyMu.Unlock()
+		}
+	}
+
+	e.historyMu.Lock()
+	defer e.historyMu.Unlock()
+
+	messages := make([]ai.Message, 0, len(e.history)+1)
+	messages = append(messages, e.history...)
+	messages = append(messages, ai.Message{
+		Role:    ai.RoleUser,
+		Content: userMessage,
+	})
+	return messages
+}
+
+func (e *Engine) appendHistory(characterID, userMessage, assistantReply string) {
+	e.historyMu.Lock()
+	defer e.historyMu.Unlock()
+
+	if characterID != "" && e.historyCharID != characterID {
+		e.history = nil
+		e.activeConversationID = ""
+		e.historyCharID = characterID
+	}
+
+	e.history = append(e.history,
+		ai.Message{Role: ai.RoleUser, Content: userMessage},
+		ai.Message{Role: ai.RoleAssistant, Content: assistantReply},
+	)
+
+	maxMessages := maxHistoryTurns * 2
+	if len(e.history) > maxMessages {
+		e.history = append([]ai.Message(nil), e.history[len(e.history)-maxMessages:]...)
+	}
 }
 
 func buildSystemPrompt(cfg runtime.CharacterConfig) string {
@@ -308,7 +576,7 @@ func buildSystemPrompt(cfg runtime.CharacterConfig) string {
 
 	if len(cfg.Prompts) > 0 {
 		for k, v := range cfg.Prompts {
-			if strings.TrimSpace(v) == "" {
+			if strings.EqualFold(strings.TrimSpace(k), "demo") || strings.TrimSpace(v) == "" {
 				continue
 			}
 			b.WriteString("\n[")
@@ -317,6 +585,8 @@ func buildSystemPrompt(cfg runtime.CharacterConfig) string {
 			b.WriteString(v)
 		}
 	}
+
+	b.WriteString("\n\nVoice output rules: Your reply is spoken aloud via text-to-speech on a robot companion. Respond in plain, natural spoken prose without markdown formatting, asterisks, stage directions, bullet lists, or code blocks.")
 
 	return b.String()
 }

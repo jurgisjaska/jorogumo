@@ -22,7 +22,8 @@
   - `api/`: Pagination/sorting request parsing, standard JSON envelopes, custom HTTP error handler, validator, JWT helpers (`api/token/`)
   - `assistant/`: Core character `Engine` orchestrating prompts, AI provider, computer tools, emotion detection, and hardware state
   - `characters/`: Character library service coordinating `runtime.State` with optional MariaDB persistence (`Rocky`, `TARS`, `J.A.R.V.I.S.` starter roster)
-  - `database/`: Entity models and MariaDB repositories (`user/`, `character/`, `prompt/`, `device/`, `setting/`)
+  - `commands/`: Instant pre-LLM voice/text command `Registry` (built-in `stop_conversation`, `play_demo`, `switch_character` + custom `speak`/`set_expression`/`run_tool` commands)
+  - `database/`: Entity models and MariaDB repositories (`user/`, `character/`, `prompt/`, `device/`, `conversation/`, `message/`, `speech/`, `tool/`, `command/`, `setting/`)
   - `emotion/`: Local ONNX emotion classifier (`hugot`) with heuristic fallback and multi-sentence segmenter
   - `handlers/`: Root status (`status.go`), `auth/`, `public/`, `admin/` JSON/SSE API & embedded `/device` kiosk UI, and JWT-protected `/v1/*` handlers
   - `hardware/`: Hardware/robot `Controller` interface (`SetExpression`, `Move`, `Speak`) and `MockController`

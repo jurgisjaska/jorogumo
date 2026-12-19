@@ -10,6 +10,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,10 +63,14 @@ type (
 	Status struct {
 		Enabled         bool              `json:"enabled"`
 		Available       bool              `json:"available"`
+		Busy            bool              `json:"busy"`
+		Activity        string            `json:"activity,omitempty"`
+		ActiveJobs      int               `json:"active_jobs,omitempty"`
 		Provider        string            `json:"provider"`
 		BaseURL         string            `json:"base_url"`
 		Model           string            `json:"model"`
 		CloneModel      string            `json:"clone_model,omitempty"`
+		CloneModelReady bool              `json:"clone_model_ready"`
 		VoicesDir       string            `json:"voices_dir,omitempty"`
 		SupportsCloning bool              `json:"supports_cloning"`
 		Managed         bool              `json:"managed"`
@@ -74,6 +81,7 @@ type (
 		Kokoro          *BackendStatus    `json:"kokoro,omitempty"`
 		FXPresets       []FXPresetInfo    `json:"fx_presets"`
 		Error           string            `json:"error,omitempty"`
+		LastCloneError  string            `json:"last_clone_error,omitempty"`
 	}
 
 	// SynthesizeRequest specifies text, target backend provider, neural voice or reference clip, speed, emotion, and FX.
@@ -103,6 +111,9 @@ type (
 		cachedKokoro      *BackendStatus
 		lastCheckedAt     time.Time
 		lastKokoroChecked time.Time
+		activeJobs        int
+		activity          string
+		lastCloneErr      string
 	}
 
 	openAISpeechPayload struct {
@@ -269,12 +280,15 @@ func (s *Service) Synthesize(ctx context.Context, req SynthesizeRequest) ([]byte
 		if refName := strings.TrimSpace(req.RefAudio); refName != "" {
 			if absPath, err := s.ResolveVoiceSamplePath(refName); err == nil {
 				payload.Model = s.cfg.CloneModel
+				donePrep := s.beginActivity("Preparing reference audio clip (" + refName + ")...")
 				payload.RefAudio = s.PrepareFastRefAudio(absPath)
+				donePrep()
 				payload.RefText = strings.TrimSpace(req.RefText)
 				// Omit voice when passing ref_audio so both Chatterbox-Turbo and Qwen3-TTS Base accept it.
 				payload.Voice = ""
 			} else {
 				slog.Warn("reference voice clip missing; falling back to preset neural voice", "ref_audio", refName, "error", err)
+				s.setLastCloneError("Reference clip \"" + refName + "\" not found in " + s.VoicesDir())
 			}
 		}
 
@@ -283,6 +297,18 @@ func (s *Service) Synthesize(ctx context.Context, req SynthesizeRequest) ([]byte
 			payload.LangCode = kokoroLangCodeForVoice(payload.Voice)
 		}
 	}
+
+	isCloneReq := payload.RefAudio != ""
+	activityLabel := "Synthesizing neural speech..."
+	if isCloneReq {
+		if isHFModelCached(s.cfg.CloneModel) {
+			activityLabel = "Cloning voice via " + shortModelLabel(s.cfg.CloneModel) + "..."
+		} else {
+			activityLabel = "Downloading & loading " + shortModelLabel(s.cfg.CloneModel) + " (~1.5 GB first run)..."
+		}
+	}
+	doneJob := s.beginActivity(activityLabel)
+	defer doneJob()
 
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
@@ -301,13 +327,23 @@ func (s *Service) Synthesize(ctx context.Context, req SynthesizeRequest) ([]byte
 
 	resp, err := s.client.Do(httpReq)
 	if err != nil {
+		if isCloneReq {
+			s.setLastCloneError("Voice cloning request failed: " + err.Error())
+		}
 		return nil, "", fmt.Errorf("tts request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errSnippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, "", fmt.Errorf("tts service returned %d: %s", resp.StatusCode, strings.TrimSpace(string(errSnippet)))
+		errText := fmt.Sprintf("tts service returned %d: %s", resp.StatusCode, strings.TrimSpace(string(errSnippet)))
+		if isCloneReq {
+			s.setLastCloneError(errText)
+		}
+		return nil, "", errors.New(errText)
+	}
+	if isCloneReq {
+		s.setLastCloneError("")
 	}
 
 	audioBytes, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
@@ -359,6 +395,76 @@ func (s *Service) GetClip(id string) (Clip, bool) {
 	return s.cache.Get(id)
 }
 
+// Warmup waits briefly for the local mlx-audio server to become reachable and preloads
+// modelName into Apple Silicon memory via POST /v1/models so the first spoken reply does
+// not suffer a multi-second cold model-load stall.
+func (s *Service) Warmup(ctx context.Context, modelName string) error {
+	if !s.Enabled() || !IsMLXAudioProvider(s.cfg.Provider) {
+		return nil
+	}
+	model := strings.TrimSpace(modelName)
+	if model == "" {
+		return nil
+	}
+
+	// Wait up to 20s for managed mlx-audio to finish starting up.
+	waitDeadline := time.Now().Add(20 * time.Second)
+	ready := false
+	for time.Now().Before(waitDeadline) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.BaseURL+"/models", nil)
+		if err == nil {
+			if s.cfg.APIKey != "" {
+				req.Header.Set("Authorization", "Bearer "+s.cfg.APIKey)
+			}
+			resp, err := s.client.Do(req)
+			if err == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				_ = resp.Body.Close()
+				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+					ready = true
+					break
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	if !ready {
+		return errors.New("mlx-audio server did not become ready for warmup")
+	}
+
+	done := s.beginActivity("Warming up " + shortModelLabel(model) + "...")
+	defer done()
+
+	endpoint := s.cfg.BaseURL + "/models?model_name=" + url.QueryEscape(model)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	if s.cfg.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+s.cfg.APIKey)
+	}
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("tts warmup failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("tts warmup returned %d", resp.StatusCode)
+	}
+	slog.Info("pre-warmed local TTS model", "model", model)
+	return nil
+}
+
 // GetClipWait retrieves a clip by ID, waiting if it is currently being synthesized in the background.
 func (s *Service) GetClipWait(ctx context.Context, id string) (Clip, bool) {
 	if s == nil || s.cache == nil {
@@ -367,16 +473,95 @@ func (s *Service) GetClipWait(ctx context.Context, id string) (Clip, bool) {
 	return s.cache.GetWait(ctx, id)
 }
 
+// beginActivity increments the active job counter and updates the live activity description.
+func (s *Service) beginActivity(label string) func() {
+	if s == nil {
+		return func() {}
+	}
+	s.mu.Lock()
+	s.activeJobs++
+	if strings.TrimSpace(label) != "" {
+		s.activity = strings.TrimSpace(label)
+	}
+	s.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			if s.activeJobs > 0 {
+				s.activeJobs--
+			}
+			if s.activeJobs == 0 {
+				s.activity = ""
+			}
+			s.mu.Unlock()
+		})
+	}
+}
+
+func (s *Service) setLastCloneError(msg string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.lastCloneErr = strings.TrimSpace(msg)
+	s.mu.Unlock()
+}
+
+func shortModelLabel(modelID string) string {
+	trimmed := strings.TrimSpace(modelID)
+	if idx := strings.LastIndex(trimmed, "/"); idx >= 0 && idx+1 < len(trimmed) {
+		return trimmed[idx+1:]
+	}
+	if trimmed == "" {
+		return "voice cloning model"
+	}
+	return trimmed
+}
+
+func isHFModelCached(modelID string) bool {
+	trimmed := strings.TrimSpace(modelID)
+	if trimmed == "" {
+		return false
+	}
+	hubDir := strings.TrimSpace(os.Getenv("HF_HUB_CACHE"))
+	if hubDir == "" {
+		hfHome := strings.TrimSpace(os.Getenv("HF_HOME"))
+		if hfHome != "" {
+			hubDir = filepath.Join(hfHome, "hub")
+		} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+			hubDir = filepath.Join(home, ".cache", "huggingface", "hub")
+		}
+	}
+	if hubDir == "" {
+		return false
+	}
+	cacheName := "models--" + strings.ReplaceAll(trimmed, "/", "--")
+	info, err := os.Stat(filepath.Join(hubDir, cacheName))
+	return err == nil && info.IsDir()
+}
+
 // Status checks live availability and discovers available voices and local cloning samples.
 func (s *Service) Status(ctx context.Context) Status {
 	isMLX := IsMLXAudioProvider(s.cfg.Provider)
 	samples := s.ListVoiceSamples()
+	s.mu.RLock()
+	activeJobs := s.activeJobs
+	activity := s.activity
+	lastCloneErr := s.lastCloneErr
+	s.mu.RUnlock()
+
 	st := Status{
 		Enabled:         s.Enabled(),
+		Busy:            activeJobs > 0,
+		Activity:        activity,
+		ActiveJobs:      activeJobs,
 		Provider:        s.cfg.Provider,
 		BaseURL:         s.cfg.BaseURL,
 		Model:           s.cfg.Model,
 		CloneModel:      s.cfg.CloneModel,
+		CloneModelReady: isMLX && isHFModelCached(s.cfg.CloneModel),
 		VoicesDir:       s.VoicesDir(),
 		SupportsCloning: isMLX,
 		Managed:         s.manager != nil && s.manager.Managed(),
@@ -384,6 +569,7 @@ func (s *Service) Status(ctx context.Context) Status {
 		Voices:          append([]VoiceInfo(nil), curatedKokoroVoices...),
 		VoiceSamples:    samples,
 		FXPresets:       SupportedFXPresets(),
+		LastCloneError:  lastCloneErr,
 	}
 	if !st.Enabled {
 		st.VoiceCount = len(st.Voices)
@@ -391,15 +577,19 @@ func (s *Service) Status(ctx context.Context) Status {
 	}
 
 	s.mu.RLock()
-	// Use a short cache TTL when offline so boot completion shows up quickly in the Admin UI.
+	// Use a short cache TTL when offline or busy so boot/job completion shows up quickly in the Admin UI.
 	ttl := voiceCacheTTL
-	if !s.cachedAvail {
+	if !s.cachedAvail || activeJobs > 0 {
 		ttl = 2 * time.Second
 	}
 	fresh := time.Since(s.lastCheckedAt) < ttl && !s.lastCheckedAt.IsZero()
 	if fresh {
-		st.Available = s.cachedAvail
+		st.Available = s.cachedAvail || activeJobs > 0
 		st.Error = s.cachedErr
+		if !st.Available && st.ManagedRunning && st.Activity == "" {
+			st.Busy = true
+			st.Activity = "Starting local mlx-audio server..."
+		}
 		if len(s.cachedVoices) > 0 {
 			st.Voices = append([]VoiceInfo(nil), s.cachedVoices...)
 		}
@@ -429,6 +619,11 @@ func (s *Service) Status(ctx context.Context) Status {
 	go func() {
 		defer wg.Done()
 		discovered, avail, errMsg = s.fetchRemoteVoices(checkCtx)
+		// Do not report MLX-Audio as offline when it is simply busy running GPU synthesis/cloning.
+		if !avail && activeJobs > 0 && (s.manager == nil || !s.manager.Managed() || s.manager.Running()) {
+			avail = true
+			errMsg = ""
+		}
 		if !avail && s.manager != nil {
 			if mgrErr := s.manager.LastError(); mgrErr != "" {
 				errMsg = mgrErr
@@ -476,8 +671,12 @@ func (s *Service) Status(ctx context.Context) Status {
 	s.lastKokoroChecked = s.lastCheckedAt
 	s.mu.Unlock()
 
-	st.Available = avail
+	st.Available = avail || activeJobs > 0
 	st.Error = errMsg
+	if !st.Available && st.ManagedRunning && st.Activity == "" {
+		st.Busy = true
+		st.Activity = "Starting local mlx-audio server..."
+	}
 	if len(discovered) > 0 {
 		st.Voices = discovered
 	}

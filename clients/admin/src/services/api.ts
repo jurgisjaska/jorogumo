@@ -1,11 +1,16 @@
 import type {
+  AIStatus,
   ApiEnvelope,
   CharacterConfig,
   ChatResponse,
+  CommandConfig,
+  CommandMatchResult,
   EmotionConfig,
   ExpressionsCatalog,
   Snapshot,
   SpeechUtterance,
+  ToolConfig,
+  ToolTestResult,
   TTSStatus,
   VoiceConfig,
   VoiceSampleInfo,
@@ -45,8 +50,16 @@ export function fetchExpressions(): Promise<ExpressionsCatalog> {
   return request<ExpressionsCatalog>('/admin/expressions')
 }
 
+export function fetchAIStatus(): Promise<AIStatus> {
+  return request<AIStatus>('/admin/ai/status')
+}
+
 export function fetchTTSStatus(): Promise<TTSStatus> {
   return request<TTSStatus>('/admin/tts/status')
+}
+
+export function fetchVoiceSamples(): Promise<VoiceSampleInfo[]> {
+  return request<VoiceSampleInfo[]>('/admin/tts/samples')
 }
 
 export async function uploadVoiceSample(file: File, name?: string): Promise<VoiceSampleInfo> {
@@ -184,10 +197,96 @@ export function sendChat(payload: {
   })
 }
 
+export function endConversation(deviceId?: string): Promise<{ ended: boolean }> {
+  return request<{ ended: boolean }>('/admin/conversation/end', {
+    method: 'POST',
+    body: JSON.stringify({
+      device_id: deviceId || 'admin-dashboard',
+      message: 'end conversation',
+    }),
+  })
+}
+
 export function setExpression(expression: string, speaking?: boolean): Promise<CharacterConfig> {
   return request<CharacterConfig>('/admin/expression', {
     method: 'POST',
     body: JSON.stringify(speaking === undefined ? { expression } : { expression, speaking }),
+  })
+}
+
+export function fetchTools(): Promise<ToolConfig[]> {
+  return request<ToolConfig[]>('/admin/tools')
+}
+
+export function createTool(tool: Partial<ToolConfig>): Promise<ToolConfig> {
+  return request<ToolConfig>('/admin/tools', {
+    method: 'POST',
+    body: JSON.stringify(tool),
+  })
+}
+
+export function updateTool(id: string, tool: Partial<ToolConfig>): Promise<ToolConfig> {
+  return request<ToolConfig>(`/admin/tools/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(tool),
+  })
+}
+
+export function toggleTool(id: string, isEnabled: boolean): Promise<ToolConfig> {
+  return request<ToolConfig>(`/admin/tools/${encodeURIComponent(id)}/toggle`, {
+    method: 'POST',
+    body: JSON.stringify({ is_enabled: isEnabled }),
+  })
+}
+
+export function deleteTool(id: string): Promise<{ deleted: string }> {
+  return request<{ deleted: string }>(`/admin/tools/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+}
+
+export function testTool(id: string, args: Record<string, unknown>): Promise<ToolTestResult> {
+  return request<ToolTestResult>(`/admin/tools/${encodeURIComponent(id)}/test`, {
+    method: 'POST',
+    body: JSON.stringify({ arguments: args }),
+  })
+}
+
+export function fetchCommands(): Promise<CommandConfig[]> {
+  return request<CommandConfig[]>('/admin/commands')
+}
+
+export function createCommand(command: Partial<CommandConfig>): Promise<CommandConfig> {
+  return request<CommandConfig>('/admin/commands', {
+    method: 'POST',
+    body: JSON.stringify(command),
+  })
+}
+
+export function updateCommand(id: string, command: Partial<CommandConfig>): Promise<CommandConfig> {
+  return request<CommandConfig>(`/admin/commands/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(command),
+  })
+}
+
+export function toggleCommand(id: string, isEnabled: boolean): Promise<CommandConfig> {
+  return request<CommandConfig>(`/admin/commands/${encodeURIComponent(id)}/toggle`, {
+    method: 'POST',
+    body: JSON.stringify({ is_enabled: isEnabled }),
+  })
+}
+
+export function deleteCommand(id: string): Promise<{ deleted: string }> {
+  return request<{ deleted: string }>(`/admin/commands/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+}
+
+export function testCommandMatch(input: string): Promise<CommandMatchResult> {
+  return request<CommandMatchResult>('/admin/commands/test-match', {
+    method: 'POST',
+    body: JSON.stringify({ input }),
   })
 }
 

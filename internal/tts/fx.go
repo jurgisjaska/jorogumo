@@ -9,13 +9,14 @@ import (
 )
 
 const (
-	FXPresetNone   = "none"
-	FXPresetRocky  = "rocky"
-	FXPresetTARS   = "tars"
-	FXPresetJarvis = "jarvis"
-	FXPresetRobot  = "robot"
-	FXPresetRadio  = "radio"
-	FXPresetCustom = "custom"
+	FXPresetNone       = "none"
+	FXPresetRocky      = "rocky"
+	FXPresetRockyClone = "rocky-clone"
+	FXPresetTARS       = "tars"
+	FXPresetJarvis     = "jarvis"
+	FXPresetRobot      = "robot"
+	FXPresetRadio      = "radio"
+	FXPresetCustom     = "custom"
 )
 
 type (
@@ -58,6 +59,16 @@ func PresetFX(preset string) FXProfile {
 			Reverb:        0.16,
 			PitchShift:    1.04,
 		}
+	case FXPresetRockyClone:
+		return FXProfile{
+			Preset:        FXPresetRockyClone,
+			MusicalChords: true,
+			ChordVolume:   0.34,
+			Metallic:      0.06,
+			RadioFilter:   0.0,
+			Reverb:        0.16,
+			PitchShift:    1.0,
+		}
 	case FXPresetTARS:
 		return FXProfile{
 			Preset:        FXPresetTARS,
@@ -73,9 +84,9 @@ func PresetFX(preset string) FXProfile {
 			Preset:        FXPresetJarvis,
 			MusicalChords: false,
 			ChordVolume:   0.0,
-			Metallic:      0.0,
-			RadioFilter:   0.06,
-			Reverb:        0.24,
+			Metallic:      0.05,
+			RadioFilter:   0.14,
+			Reverb:        0.18,
 			PitchShift:    1.0,
 		}
 	case FXPresetRobot:
@@ -120,6 +131,12 @@ func SupportedFXPresets() []FXPresetInfo {
 			Label:       "Rocky (Musical Chords + Resonance)",
 			Description: "Eridian harmonic chord stings paired with subtle resonant shimmer.",
 			Profile:     PresetFX(FXPresetRocky),
+		},
+		{
+			ID:          FXPresetRockyClone,
+			Label:       "Rocky Cloned Voice (Chords + Light Sheen)",
+			Description: "Word-mapped Eridian chords with minimal metallic coloring so cloned voices stay crisp.",
+			Profile:     PresetFX(FXPresetRockyClone),
 		},
 		{
 			ID:          FXPresetTARS,
@@ -564,59 +581,96 @@ func applyRoomReverb(in []float64, sampleRate, amount float64) []float64 {
 	return out
 }
 
-// applyMusicalChords prepends and gently overlays harmonic Eridian chord stings inspired by Rocky,
-// tuned to the detected emotion (happy/excited, sad, curious, love, angry/scared) and punctuation cues.
-func applyMusicalChords(in []float64, sampleRate float64, text, expression string, volume float64) []float64 {
+// selectEridianChords picks word-mapped Eridian harmonic chord motifs inspired by Rocky,
+// falling back to the detected emotion and punctuation cues.
+func selectEridianChords(text, expression string) (motif string, introNotes [][]float64, outroChord []float64) {
 	lower := strings.ToLower(strings.TrimSpace(text))
 	expr := strings.ToLower(strings.TrimSpace(expression))
+
 	isQuestion := expr == "curious" || expr == "confused" || strings.HasSuffix(lower, "?") || strings.Contains(lower, "question?")
-	isExcited := expr == "excited" || expr == "happy" || expr == "laughing" || expr == "proud" || expr == "playful" ||
-		strings.Contains(lower, "!") || strings.Contains(lower, "amaze") || strings.Contains(lower, "happy")
+	isExcited := expr == "excited" || expr == "happy" || expr == "laughing" || expr == "proud" || expr == "playful" || strings.Contains(lower, "!")
 	isSad := expr == "sad" || expr == "sleepy" || expr == "bored"
 	isTense := expr == "angry" || expr == "scared" || expr == "surprised"
 	isWarm := expr == "love" || expr == "shy"
 
-	// Choose musical notes (Hz) matching the emotional mood.
-	var introNotes [][]float64
+	if isQuestion {
+		outroChord = []float64{392.00, 587.33, 783.99}
+	}
+
 	switch {
-	case isSad:
-		// Gentle descending minor chord (A3-C4-E4 -> F3-A3-C4).
-		introNotes = [][]float64{
+	case strings.Contains(lower, "fist my bump"):
+		// Celebratory resonant fifths (C4-G4-C5 -> G4-D5-G5).
+		return "fist_bump", [][]float64{
+			{261.63, 392.00, 523.25},
+			{392.00, 587.33, 783.99},
+		}, outroChord
+	case strings.Contains(lower, "amaze"):
+		// Bright shimmering E Major rising triad (E4-G#4-B4 -> B4-E5-G#5).
+		return "amaze", [][]float64{
+			{329.63, 415.30, 493.88},
+			{493.88, 659.25, 830.61},
+		}, outroChord
+	case isSad || containsAnyWord(lower, "sleep", "tired", "rest", "sad"):
+		// Gentle low descending lullaby (A3-C4-E4 -> F3-A3-C4).
+		return "sleep", [][]float64{
 			{220.00, 261.63, 329.63},
 			{174.61, 220.00, 261.63},
-		}
-	case isTense:
-		// Sharp attentive tritone/fifth interval (D4-Ab4 -> E4-B4).
-		introNotes = [][]float64{
-			{293.66, 415.30, 587.33},
-			{329.63, 493.88, 659.25},
-		}
-	case isWarm:
-		// Lush major-7th chime (F4-A4-C5-E5).
-		introNotes = [][]float64{
+		}, outroChord
+	case isTense || containsAnyWord(lower, "bad", "stupid", "radiation", "error", "broken", "fail", "failed", "danger"):
+		// Tense minor/diminished alert motif (D4-F4-Ab4 -> E4-G4-B4).
+		return "warning", [][]float64{
+			{293.66, 349.23, 415.30},
+			{329.63, 392.00, 493.88},
+		}, outroChord
+	case isWarm || containsAnyWord(lower, "friend", "friends", "grace", "thank", "thanks"):
+		// Lush warm major-7th chime (F4-A4-C5 -> F4-A4-C5-E5).
+		return "warm", [][]float64{
 			{349.23, 440.00, 523.25},
 			{349.23, 440.00, 523.25, 659.25},
-		}
+		}, outroChord
 	case isQuestion:
-		// Rising inquisitive two-chord motif (D4-A4 -> E4-B4-F#5).
-		introNotes = [][]float64{
+		// Rising inquisitive two-chord motif (D4-A4-D5 -> E4-B4-F#5).
+		return "question", [][]float64{
 			{293.66, 440.00, 587.33},
 			{329.63, 493.88, 739.99},
-		}
-	case isExcited:
+		}, outroChord
+	case isExcited || containsAnyWord(lower, "happy", "good", "proud", "yes"):
 		// Joyful rising triad chime (C4-E4-G4 -> G4-B4-D5 -> C5-E5-G5).
-		introNotes = [][]float64{
+		return "happy", [][]float64{
 			{261.63, 329.63, 392.00},
 			{392.00, 493.88, 587.33},
 			{523.25, 659.25, 783.99},
-		}
+		}, outroChord
 	default:
 		// Warm resonant Eridian fifth + major chord (A3-E4-C#5 -> B3-F#4-D5).
-		introNotes = [][]float64{
+		return "default", [][]float64{
 			{220.00, 329.63, 554.37},
 			{246.94, 369.99, 587.33},
+		}, outroChord
+	}
+}
+
+func containsAnyWord(lower string, targets ...string) bool {
+	if lower == "" || len(targets) == 0 {
+		return false
+	}
+	fields := strings.FieldsFunc(lower, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+	for _, field := range fields {
+		for _, target := range targets {
+			if field == target {
+				return true
+			}
 		}
 	}
+	return false
+}
+
+// applyMusicalChords prepends and gently overlays harmonic Eridian chord stings inspired by Rocky,
+// tuned to signature Eridian phrases, detected emotion, and punctuation cues.
+func applyMusicalChords(in []float64, sampleRate float64, text, expression string, volume float64) []float64 {
+	_, introNotes, outroChord := selectEridianChords(text, expression)
 
 	noteDur := 0.135
 	stepDur := 0.105
@@ -645,7 +699,7 @@ func applyMusicalChords(in []float64, sampleRate float64, text, expression strin
 	}
 
 	// For questions, add a subtle soft rising chord accent near the end too.
-	if isQuestion && len(in) > int(sampleRate*0.35) {
+	if len(outroChord) > 0 && len(in) > int(sampleRate*0.35) {
 		outroStart := max(0, speechStart+len(in)-int(sampleRate*0.18))
 		extra := int(sampleRate * 0.18)
 		if outroStart+extra > len(out) {
@@ -653,7 +707,7 @@ func applyMusicalChords(in []float64, sampleRate float64, text, expression strin
 			copy(grown, out)
 			out = grown
 		}
-		renderChord(out, outroStart, sampleRate, []float64{392.00, 587.33, 783.99}, 0.16, gain*0.7)
+		renderChord(out, outroStart, sampleRate, outroChord, 0.16, gain*0.7)
 	}
 
 	return out
@@ -679,10 +733,11 @@ func renderChord(dst []float64, start int, sampleRate float64, freqs []float64, 
 
 		var sample float64
 		for _, f := range freqs {
-			// Fundamental + gentle 2nd & 3rd bell-like partials.
-			sample += math.Sin(2*math.Pi*f*t)*0.72 +
-				math.Sin(2*math.Pi*f*2.0*t)*0.20 +
-				math.Sin(2*math.Pi*f*3.0*t)*0.08
+			// Fundamental + subtle shimmer detune + gentle 2nd & 3rd bell-like partials.
+			sample += math.Sin(2*math.Pi*f*t)*0.66 +
+				math.Sin(2*math.Pi*f*1.003*t)*0.10 +
+				math.Sin(2*math.Pi*f*2.0*t)*0.17 +
+				math.Sin(2*math.Pi*f*3.0*t)*0.07
 		}
 		dst[start+i] += sample * perTone * env
 	}

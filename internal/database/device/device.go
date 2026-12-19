@@ -20,15 +20,19 @@ const (
 type (
 	// Device represents a physical or companion client connected to Jorogumo (Android phone, Raspberry Pi, desktop).
 	Device struct {
-		ID           uuid.UUID  `db:"id" json:"id"`
-		Name         string     `db:"name" json:"name"`
-		Type         string     `db:"type" json:"type"`
-		Status       string     `db:"status" json:"status"`
-		Capabilities string     `db:"capabilities" json:"capabilities"`
-		LastSeenAt   *time.Time `db:"last_seen_at" json:"last_seen_at"`
-		CreatedAt    time.Time  `db:"created_at" json:"created_at"`
-		UpdatedAt    *time.Time `db:"updated_at" json:"updated_at"`
-		DeletedAt    *time.Time `db:"deleted_at" json:"deleted_at"`
+		ID          uuid.UUID  `db:"id" json:"id"`
+		Name        string     `db:"name" json:"name"`
+		Type        string     `db:"type" json:"type"`
+		Status      string     `db:"status" json:"status"`
+		HasDisplay  bool       `db:"has_display" json:"has_display"`
+		HasAudioIn  bool       `db:"has_audio_in" json:"has_audio_in"`
+		HasAudioOut bool       `db:"has_audio_out" json:"has_audio_out"`
+		HasMotion   bool       `db:"has_motion" json:"has_motion"`
+		HasCamera   bool       `db:"has_camera" json:"has_camera"`
+		LastSeenAt  *time.Time `db:"last_seen_at" json:"last_seen_at,omitempty"`
+		CreatedAt   time.Time  `db:"created_at" json:"created_at"`
+		UpdatedAt   *time.Time `db:"updated_at" json:"updated_at,omitempty"`
+		DeletedAt   *time.Time `db:"deleted_at" json:"deleted_at,omitempty"`
 	}
 
 	// Devices is a collection of Device entities.
@@ -83,8 +87,16 @@ func (r *Repository) Create(entity *Device) error {
 	}
 
 	_, err := r.database.NamedExec(`
-		INSERT INTO devices (id, name, type, status, capabilities, last_seen_at, created_at)
-		VALUES (:id, :name, :type, :status, :capabilities, :last_seen_at, :created_at)
+		INSERT INTO devices (
+			id, name, type, status,
+			has_display, has_audio_in, has_audio_out, has_motion, has_camera,
+			last_seen_at, created_at
+		)
+		VALUES (
+			:id, :name, :type, :status,
+			:has_display, :has_audio_in, :has_audio_out, :has_motion, :has_camera,
+			:last_seen_at, :created_at
+		)
 	`, entity)
 	return err
 }
@@ -99,7 +111,11 @@ func (r *Repository) Update(entity *Device) error {
 		SET name = :name,
 		    type = :type,
 		    status = :status,
-		    capabilities = :capabilities,
+		    has_display = :has_display,
+		    has_audio_in = :has_audio_in,
+		    has_audio_out = :has_audio_out,
+		    has_motion = :has_motion,
+		    has_camera = :has_camera,
 		    last_seen_at = :last_seen_at,
 		    updated_at = :updated_at
 		WHERE id = :id AND deleted_at IS NULL
