@@ -413,7 +413,9 @@
     let activeBrowserRecognition = null;
     let wakeBrowserRecognition = null;
     const IDLE_RETURN_DELAY_MS = 7000;
+    const FOLLOW_UP_LISTEN_DELAY_MS = 380;
     let wakeResumeTimer = null;
+    let followUpListenTimer = null;
     let idleReturnTimer = null;
     let wakeModeEnabled = Boolean(nativeSTT && typeof nativeSTT.configureWakeWord === 'function');
     let lastWakeConfigKey = '';
@@ -699,7 +701,7 @@
       } catch (_) {}
     }
 
-    function playLocalMusicalChord(text, volume, expression) {
+    function playLocalMusicalChord(text, volume) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
       try {
@@ -711,23 +713,13 @@
         }
         const now = chordAudioCtx.currentTime;
         const lower = String(text || '').trim().toLowerCase();
-        const expr = String(expression || '').trim().toLowerCase();
-        const isSad = expr === 'sad' || expr === 'sleepy' || expr === 'bored';
-        const isTense = expr === 'angry' || expr === 'scared' || expr === 'surprised';
-        const isWarm = expr === 'love' || expr === 'shy';
-        const isQuestion = expr === 'curious' || expr === 'confused' || lower.endsWith('?') || lower.includes('question?');
-        const isExcited = expr === 'excited' || expr === 'happy' || expr === 'laughing' || expr === 'proud' || lower.includes('!') || lower.includes('amaze') || lower.includes('happy');
-        const chords = isSad
-          ? [[220.0, 261.63, 329.63], [174.61, 220.0, 261.63]]
-          : isTense
-            ? [[293.66, 415.3, 587.33], [329.63, 493.88, 659.25]]
-            : isWarm
-              ? [[349.23, 440.0, 523.25], [349.23, 440.0, 523.25, 659.25]]
-              : isQuestion
-                ? [[293.66, 440.0, 587.33], [329.63, 493.88, 739.99]]
-                : isExcited
-                  ? [[261.63, 329.63, 392.0], [392.0, 493.88, 587.33], [523.25, 659.25, 783.99]]
-                  : [[220.0, 329.63, 554.37], [246.94, 369.99, 587.33]];
+        const isQuestion = lower.endsWith('?') || lower.includes('question?');
+        const isExcited = lower.includes('!') || lower.includes('amaze') || lower.includes('happy');
+        const chords = isQuestion
+          ? [[293.66, 440.0, 587.33], [329.63, 493.88, 739.99]]
+          : isExcited
+            ? [[261.63, 329.63, 392.0], [392.0, 493.88, 587.33], [523.25, 659.25, 783.99]]
+            : [[220.0, 329.63, 554.37], [246.94, 369.99, 587.33]];
         const gainAmt = Math.min(0.35, Math.max(0.05, Number(volume || 0.35) * 0.22));
         chords.forEach((notes, idx) => {
           const start = now + idx * 0.1;
@@ -870,12 +862,96 @@
       }
     }
 
+    function clearFollowUpListenTimer() {
+      if (followUpListenTimer) {
+        clearTimeout(followUpListenTimer);
+        followUpListenTimer = null;
+      }
+    }
+
+    function endsWithQuestion(text) {
+      const trimmed = String(text || '').trim().replace(/["'”’)\]}\s]+$/u, '');
+      return trimmed.endsWith('?') || trimmed.endsWith('？');
+    }
+
+    function shouldContinueListening(utterance) {
+      if (!hasSTT || !utterance || pendingReloadAfterRestart) return false;
+      if (utterance.source !== 'assistant') return false;
+      return Boolean(utterance.expect_follow_up) || endsWithQuestion(utterance.text);
+    }
+
+    function normalizeSpokenCommand(raw) {
+      let cleaned = String(raw || '')
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      for (const prefix of ['please ', 'hey ', 'ok ', 'okay ']) {
+        if (cleaned.startsWith(prefix)) {
+          cleaned = cleaned.slice(prefix.length).trim();
+        }
+      }
+      return cleaned;
+    }
+
+    function isStopConversationCommand(raw) {
+      const cleaned = normalizeSpokenCommand(raw);
+      if (!cleaned) return false;
+      const stopSet = new Set([
+        'stop',
+        'stop listening',
+        'stop talking',
+        'stop speaking',
+        'stop conversation',
+        'stop the conversation',
+        'end conversation',
+        'end the conversation',
+        'cancel'
+      ]);
+      if (stopSet.has(cleaned)) return true;
+
+      const compactName = String(activeName || '')
+        .replace(/\./g, '')
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (compactName) {
+        if (cleaned.startsWith(compactName + ' ') && stopSet.has(cleaned.slice(compactName.length + 1).trim())) {
+          return true;
+        }
+        if (cleaned.endsWith(' ' + compactName) && stopSet.has(cleaned.slice(0, -(compactName.length + 1)).trim())) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function endConversationFromVoice(heard) {
+      clearFollowUpListenTimer();
+      cancelListening(false);
+      stopSpeech(false);
+      pushExpression('idle');
+      if (output) {
+        output.textContent = 'Conversation ended.';
+      }
+      syncWakePauseState(false);
+      fetch('/admin/conversation/end', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          device_id: deviceID,
+          message: String(heard || 'stop').trim()
+        })
+      }).catch(() => {});
+    }
+
     function syncWakePauseState(immediate) {
       if (wakeResumeTimer) {
         clearTimeout(wakeResumeTimer);
         wakeResumeTimer = null;
       }
-      const shouldPause = Boolean(isSpeaking || chatInFlight);
+      const shouldPause = Boolean(isSpeaking || chatInFlight || followUpListenTimer);
       if (nativeSTT && typeof nativeSTT.setWakePaused === 'function') {
         if (shouldPause || immediate) {
           try {
@@ -885,7 +961,7 @@
           // Wait briefly after speaker playback ends so room echo does not self-trigger the wake word.
           wakeResumeTimer = setTimeout(() => {
             wakeResumeTimer = null;
-            if (!isSpeaking && !chatInFlight) {
+            if (!isSpeaking && !chatInFlight && !isListening && !followUpListenTimer) {
               try {
                 nativeSTT.setWakePaused(false);
               } catch (_) {}
@@ -900,7 +976,9 @@
       } else if (wakeModeEnabled && !isListening) {
         wakeResumeTimer = setTimeout(() => {
           wakeResumeTimer = null;
-          startBrowserWakeStandby();
+          if (!isSpeaking && !chatInFlight && !isListening && !followUpListenTimer) {
+            startBrowserWakeStandby();
+          }
         }, 450);
       }
     }
@@ -927,11 +1005,22 @@
       const resting = restingExpressionFor(finished);
       setFaceExpression(resting, activeName, false);
       syncExpressionToServer(resting, false);
-      syncWakePauseState(false);
       if (pendingReloadAfterRestart) {
         pendingReloadAfterRestart = false;
         window.location.reload();
+        return;
       }
+      if (shouldContinueListening(finished)) {
+        clearFollowUpListenTimer();
+        followUpListenTimer = setTimeout(() => {
+          followUpListenTimer = null;
+          if (!isSpeaking && !isListening && !chatInFlight && speechQueue.length === 0) {
+            startListening(true);
+          }
+        }, FOLLOW_UP_LISTEN_DELAY_MS);
+        return;
+      }
+      syncWakePauseState(false);
     }
 
     function advanceSegment(token) {
@@ -973,6 +1062,7 @@
     }
 
     function stopSpeech(resetFace) {
+      clearFollowUpListenTimer();
       speechQueue = [];
       blockedUtterance = null;
       const wasSpeaking = isSpeaking;
@@ -1015,7 +1105,7 @@
 
     function speakSegmentOnDevice(item, seg, index, token, segExpr, effectiveVoice, needsCancelDelay) {
       if (effectiveVoice && effectiveVoice.fx && effectiveVoice.fx.musical_chords) {
-        playLocalMusicalChord(seg.text, effectiveVoice.fx.chord_volume, segExpr);
+        playLocalMusicalChord(seg.text, effectiveVoice.fx.chord_volume);
       }
 
       const rate = clampFactor(effectiveVoice.rate, 1.0);
@@ -1296,6 +1386,7 @@
 
     function enqueueSpeechItem(item) {
       if (!item || !item.text) return;
+      clearFollowUpListenTimer();
       if (isListening) {
         cancelListening(false);
       }
@@ -1349,16 +1440,17 @@
     function applySnapshot(snap, startedAt) {
       if (!snap || !snap.character) return;
       if (snap.started_at && snap.started_at !== serverStartedAt) {
-        // Brain restarted. If no speech is waiting yet, reload immediately so the kiosk picks up UI updates;
-        // otherwise speak the waiting utterance first and reload right after it finishes.
+        // Brain restarted. Historical utterances loaded from DB have id <= initial_id and must not replay;
+        // if no new speech has been queued since restart, reload immediately so the kiosk picks up UI updates.
+        const initialAfterRestart = snap.speech ? Number(snap.speech.initial_id || 0) : 0;
         const latestAfterRestart = snap.speech ? Number(snap.speech.latest_id || 0) : 0;
-        if (latestAfterRestart === 0 && !isSpeaking) {
+        if (latestAfterRestart <= initialAfterRestart && !isSpeaking) {
           window.location.reload();
           return;
         }
         pendingReloadAfterRestart = true;
         serverStartedAt = snap.started_at;
-        lastSpokenID = 0;
+        lastSpokenID = initialAfterRestart;
         lastStopSeq = 0;
       }
 
@@ -1395,10 +1487,13 @@
       let latestUtteranceForOtherDevice = false;
 
       if (snap.speech) {
+        const initialID = Number(snap.speech.initial_id || 0);
         const latestID = Number(snap.speech.latest_id || 0);
         if (latestID < lastSpokenID) {
-          lastSpokenID = 0;
+          lastSpokenID = initialID;
           lastStopSeq = 0;
+        } else if (lastSpokenID < initialID) {
+          lastSpokenID = initialID;
         }
         const utterances = Array.isArray(snap.speech.utterances) ? snap.speech.utterances : [];
         if (utterances.length > 0) {
@@ -1467,6 +1562,7 @@
     }
 
     function cancelListening(resetToIdle) {
+      clearFollowUpListenTimer();
       if (!isListening && !activeBrowserRecognition) {
         return;
       }
@@ -1541,8 +1637,12 @@
 
         if (res.ok) {
           const payload = await res.json();
-          if (output && payload && payload.data && payload.data.reply) {
-            output.textContent = payload.data.reply;
+          if (output && payload && payload.data) {
+            if (payload.data.reply) {
+              output.textContent = payload.data.reply;
+            } else if (payload.data.expression === 'idle') {
+              output.textContent = 'Conversation ended.';
+            }
           }
           if (!isSpeaking && !isListening && payload && payload.data && payload.data.expression) {
             setFaceExpression(payload.data.expression, activeName, false);
@@ -1550,7 +1650,8 @@
           syncState();
           return true;
         }
-        if (output) output.textContent = 'Connection error.';
+        const errPayload = await res.json().catch(() => null);
+        if (output) output.textContent = (errPayload && errPayload.message) ? errPayload.message : 'Connection error.';
         setFaceExpression('sad', activeName, false);
         return false;
       } catch (_) {
@@ -1565,7 +1666,8 @@
       }
     }
 
-    function startListening() {
+    function startListening(isFollowUp) {
+      clearFollowUpListenTimer();
       if (chatInFlight) return;
       stopBrowserWakeStandby();
       if (isSpeaking) {
@@ -1585,7 +1687,7 @@
       updateListenToggleUI();
       pushExpression('listening');
       if (output) {
-        output.textContent = 'Listening...';
+        output.textContent = isFollowUp ? 'Listening for your reply...' : 'Listening...';
       }
 
       const lang = (voiceConfig.lang || 'en-US').trim() || 'en-US';
@@ -1657,9 +1759,14 @@
           updateListenToggleUI();
           if (handled) return;
           if (heard) {
+            if (isStopConversationCommand(heard)) {
+              endConversationFromVoice(heard);
+              return;
+            }
             void submitMessageToBrain(heard, true);
           } else if (!isSpeaking && !chatInFlight) {
             pushExpression('idle');
+            syncWakePauseState(false);
           }
         };
 
@@ -1672,6 +1779,7 @@
     window.__jorogumoNativeSttEvent = function(eventType, payload) {
       const text = String(payload || '').trim();
       if (eventType === 'wake') {
+        clearFollowUpListenTimer();
         if (isSpeaking) {
           stopSpeech(false);
         }
@@ -1705,9 +1813,14 @@
         latestPartialTranscript = '';
         updateListenToggleUI();
         if (heard) {
+          if (isStopConversationCommand(heard)) {
+            endConversationFromVoice(heard);
+            return;
+          }
           void submitMessageToBrain(heard, true);
         } else if (!isSpeaking && !chatInFlight) {
           pushExpression('idle');
+          syncWakePauseState(false);
         }
         return;
       }

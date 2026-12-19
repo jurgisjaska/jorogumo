@@ -2,8 +2,8 @@ package characters
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,21 +17,6 @@ import (
 )
 
 type (
-	persistedVoiceConfig struct {
-		Enabled           *bool                  `json:"enabled,omitempty"`
-		Engine            string                 `json:"engine,omitempty"`
-		TTSVoice          string                 `json:"tts_voice,omitempty"`
-		RefAudio          string                 `json:"ref_audio,omitempty"`
-		RefText           string                 `json:"ref_text,omitempty"`
-		Rate              float64                `json:"rate,omitempty"`
-		Pitch             float64                `json:"pitch,omitempty"`
-		Lang              string                 `json:"lang,omitempty"`
-		Voice             string                 `json:"voice,omitempty"`
-		FX                *runtime.VoiceFXConfig `json:"fx,omitempty"`
-		Emotion           *runtime.EmotionConfig `json:"emotion,omitempty"`
-		DefaultExpression string                 `json:"default_expression,omitempty"`
-	}
-
 	// ActivateOptions controls optional side effects when activating a character.
 	ActivateOptions struct {
 		Greet          bool
@@ -98,6 +83,14 @@ func (s *Service) Bootstrap() error {
 		return nil
 	}
 
+	starterDemos := make(map[string]string)
+	for _, starter := range s.state.Characters() {
+		if demo := strings.TrimSpace(starter.Prompts["demo"]); demo != "" {
+			starterDemos[starter.ID] = demo
+			starterDemos[strings.ToLower(starter.Slug)] = demo
+		}
+	}
+
 	loaded := make([]runtime.CharacterConfig, 0, len(rows))
 	for _, row := range rows {
 		var promptRows prompt.Prompts
@@ -106,7 +99,25 @@ func (s *Service) Bootstrap() error {
 				promptRows = pRows
 			}
 		}
-		loaded = append(loaded, entityToConfig(row, promptRows))
+		cfg := entityToConfig(row, promptRows)
+		if _, hasDemo := cfg.Prompts["demo"]; !hasDemo {
+			if starterDemo := starterDemos[cfg.ID]; starterDemo != "" {
+				cfg.Prompts["demo"] = starterDemo
+				if s.prompts != nil {
+					if upsertErr := s.prompts.UpsertByKey(row.ID, "demo", promptDisplayName("demo"), starterDemo); upsertErr != nil {
+						slog.Warn("failed seeding starter demo prompt into database", "slug", cfg.Slug, "error", upsertErr)
+					}
+				}
+			} else if starterDemo := starterDemos[strings.ToLower(cfg.Slug)]; starterDemo != "" {
+				cfg.Prompts["demo"] = starterDemo
+				if s.prompts != nil {
+					if upsertErr := s.prompts.UpsertByKey(row.ID, "demo", promptDisplayName("demo"), starterDemo); upsertErr != nil {
+						slog.Warn("failed seeding starter demo prompt into database", "slug", cfg.Slug, "error", upsertErr)
+					}
+				}
+			}
+		}
+		loaded = append(loaded, cfg)
 	}
 
 	s.state.LoadCharacters(loaded)
@@ -158,7 +169,8 @@ func (s *Service) Update(idOrSlug string, update runtime.CharacterConfig) (runti
 
 	if s.characters != nil {
 		if err := s.persistUpdate(updated); err != nil {
-			slog.Warn("failed persisting updated character to database", "id", updated.ID, "error", err)
+			slog.Error("failed persisting updated character to database", "id", updated.ID, "error", err)
+			return runtime.CharacterConfig{}, err
 		}
 	}
 
@@ -329,6 +341,8 @@ func promptDisplayName(key string) string {
 	switch strings.ToLower(strings.TrimSpace(key)) {
 	case "greeting":
 		return "Startup Greeting"
+	case "demo":
+		return "Demo Script"
 	case "tool_style":
 		return "Tool Usage Style"
 	default:
@@ -342,47 +356,117 @@ func configToEntity(cfg runtime.CharacterConfig) character.Character {
 		parsedID = uuid.New()
 	}
 
-	vc := persistedVoiceConfig{
-		DefaultExpression: cfg.DefaultExpression,
-		Emotion:           cfg.Emotion,
-	}
-	if cfg.Voice != nil {
-		enabled := cfg.Voice.Enabled
-		vc.Enabled = &enabled
-		vc.Engine = cfg.Voice.Engine
-		vc.TTSVoice = cfg.Voice.TTSVoice
-		vc.RefAudio = cfg.Voice.RefAudio
-		vc.RefText = cfg.Voice.RefText
-		vc.Rate = cfg.Voice.Rate
-		vc.Pitch = cfg.Voice.Pitch
-		vc.Lang = cfg.Voice.Lang
-		vc.Voice = cfg.Voice.Voice
-		vc.FX = cfg.Voice.FX
-	}
-	rawVoice, _ := json.Marshal(vc)
+	now := time.Now().UTC()
 
 	provider := strings.TrimSpace(cfg.ModelProvider)
 	if provider == "" {
-		provider = "mock"
+		provider = "default"
 	}
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
 		model = "local-mock"
 	}
+	defaultExpr := strings.TrimSpace(cfg.DefaultExpression)
+	if defaultExpr == "" {
+		defaultExpr = hardware.ExpressionIdle
+	} else {
+		defaultExpr = hardware.NormalizeExpression(defaultExpr)
+	}
 
-	now := time.Now().UTC()
+	voiceEntity := &character.Voice{
+		CharacterID:  parsedID,
+		Enabled:      true,
+		Engine:       runtime.VoiceEngineDevice,
+		Rate:         1.0,
+		Pitch:        1.0,
+		Lang:         "en-US",
+		FXPreset:     tts.FXPresetNone,
+		FXPitchShift: 1.0,
+		CreatedAt:    now,
+	}
+	if cfg.Voice != nil {
+		voiceEntity.Enabled = cfg.Voice.Enabled
+		if engine := strings.TrimSpace(cfg.Voice.Engine); engine != "" {
+			voiceEntity.Engine = engine
+		}
+		voiceEntity.TTSVoice = strings.TrimSpace(cfg.Voice.TTSVoice)
+		voiceEntity.RefAudio = strings.TrimSpace(cfg.Voice.RefAudio)
+		voiceEntity.RefText = strings.TrimSpace(cfg.Voice.RefText)
+		if cfg.Voice.Rate > 0 {
+			voiceEntity.Rate = cfg.Voice.Rate
+		}
+		if cfg.Voice.Pitch > 0 {
+			voiceEntity.Pitch = cfg.Voice.Pitch
+		}
+		if lang := strings.TrimSpace(cfg.Voice.Lang); lang != "" {
+			voiceEntity.Lang = lang
+		}
+		voiceEntity.DeviceVoice = strings.TrimSpace(cfg.Voice.Voice)
+		if cfg.Voice.FX != nil {
+			preset := strings.TrimSpace(cfg.Voice.FX.Preset)
+			if preset == "" {
+				preset = tts.FXPresetNone
+			}
+			voiceEntity.FXPreset = preset
+			voiceEntity.FXMusicalChords = cfg.Voice.FX.MusicalChords
+			voiceEntity.FXChordVolume = cfg.Voice.FX.ChordVolume
+			voiceEntity.FXMetallic = cfg.Voice.FX.Metallic
+			voiceEntity.FXRadioFilter = cfg.Voice.FX.RadioFilter
+			voiceEntity.FXReverb = cfg.Voice.FX.Reverb
+			if cfg.Voice.FX.PitchShift > 0 {
+				voiceEntity.FXPitchShift = cfg.Voice.FX.PitchShift
+			}
+		}
+	}
+
+	var emotionEntity *character.Emotion
+	var remaps []character.EmotionRemap
+	if cfg.Emotion != nil {
+		emotionEntity = &character.Emotion{
+			CharacterID:      parsedID,
+			Enabled:          cfg.Emotion.Enabled,
+			Expressiveness:   cfg.Emotion.Expressiveness,
+			NeutralToDefault: cfg.Emotion.NeutralToDefault,
+			ModulateVoice:    cfg.Emotion.ModulateVoice,
+			CreatedAt:        now,
+		}
+		if len(cfg.Emotion.Remap) > 0 {
+			keys := make([]string, 0, len(cfg.Emotion.Remap))
+			for k := range cfg.Emotion.Remap {
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
+			remaps = make([]character.EmotionRemap, 0, len(keys))
+			for _, src := range keys {
+				dst := strings.TrimSpace(cfg.Emotion.Remap[src])
+				if strings.TrimSpace(src) == "" || dst == "" {
+					continue
+				}
+				remaps = append(remaps, character.EmotionRemap{
+					CharacterID:      parsedID,
+					SourceExpression: strings.TrimSpace(src),
+					TargetExpression: dst,
+					CreatedAt:        now,
+				})
+			}
+		}
+	}
+
 	return character.Character{
 		ID:                 parsedID,
 		Name:               cfg.Name,
 		Slug:               cfg.Slug,
 		PersonaDescription: cfg.Persona,
 		SystemPrompt:       cfg.SystemPrompt,
-		VoiceConfig:        string(rawVoice),
 		ModelProvider:      provider,
 		ModelName:          model,
 		Temperature:        cfg.Temperature,
+		DefaultExpression:  defaultExpr,
 		IsActive:           cfg.IsActive,
 		CreatedAt:          now,
+		Voice:              voiceEntity,
+		Emotion:            emotionEntity,
+		EmotionRemaps:      remaps,
 	}
 }
 
@@ -394,47 +478,63 @@ func entityToConfig(row character.Character, promptRows prompt.Prompts) runtime.
 		Pitch:   1.0,
 		Lang:    "en-US",
 	}
-	defaultExpr := hardware.ExpressionIdle
-	var emotionCfg *runtime.EmotionConfig
+	if row.Voice != nil {
+		voice.Enabled = row.Voice.Enabled
+		if engine := strings.TrimSpace(row.Voice.Engine); engine != "" {
+			voice.Engine = engine
+		}
+		voice.TTSVoice = strings.TrimSpace(row.Voice.TTSVoice)
+		voice.RefAudio = strings.TrimSpace(row.Voice.RefAudio)
+		voice.RefText = strings.TrimSpace(row.Voice.RefText)
+		if row.Voice.Rate > 0 {
+			voice.Rate = row.Voice.Rate
+		}
+		if row.Voice.Pitch > 0 {
+			voice.Pitch = row.Voice.Pitch
+		}
+		if lang := strings.TrimSpace(row.Voice.Lang); lang != "" {
+			voice.Lang = lang
+		}
+		voice.Voice = strings.TrimSpace(row.Voice.DeviceVoice)
 
-	if strings.TrimSpace(row.VoiceConfig) != "" {
-		var parsed persistedVoiceConfig
-		if err := json.Unmarshal([]byte(row.VoiceConfig), &parsed); err == nil {
-			if parsed.Enabled != nil {
-				voice.Enabled = *parsed.Enabled
-			}
-			if strings.TrimSpace(parsed.Engine) != "" {
-				voice.Engine = strings.TrimSpace(parsed.Engine)
-			}
-			voice.TTSVoice = strings.TrimSpace(parsed.TTSVoice)
-			voice.RefAudio = strings.TrimSpace(parsed.RefAudio)
-			voice.RefText = strings.TrimSpace(parsed.RefText)
-			if parsed.Rate > 0 {
-				voice.Rate = parsed.Rate
-			}
-			if parsed.Pitch > 0 {
-				voice.Pitch = parsed.Pitch
-			}
-			if strings.TrimSpace(parsed.Lang) != "" {
-				voice.Lang = parsed.Lang
-			}
-			voice.Voice = strings.TrimSpace(parsed.Voice)
-			if parsed.FX != nil {
-				fxCopy := *parsed.FX
-				voice.FX = &fxCopy
-			}
-			if parsed.Emotion != nil {
-				emCopy := *parsed.Emotion
-				if len(parsed.Emotion.Remap) > 0 {
-					emCopy.Remap = make(map[string]string, len(parsed.Emotion.Remap))
-					for k, v := range parsed.Emotion.Remap {
-						emCopy.Remap[k] = v
-					}
+		pitchShift := row.Voice.FXPitchShift
+		if pitchShift <= 0 {
+			pitchShift = 1.0
+		}
+		preset := strings.TrimSpace(row.Voice.FXPreset)
+		if preset == "" {
+			preset = tts.FXPresetNone
+		}
+		voice.FX = &runtime.VoiceFXConfig{
+			Preset:        preset,
+			MusicalChords: row.Voice.FXMusicalChords,
+			ChordVolume:   row.Voice.FXChordVolume,
+			Metallic:      row.Voice.FXMetallic,
+			RadioFilter:   row.Voice.FXRadioFilter,
+			Reverb:        row.Voice.FXReverb,
+			PitchShift:    pitchShift,
+		}
+	}
+
+	defaultExpr := hardware.ExpressionIdle
+	if strings.TrimSpace(row.DefaultExpression) != "" {
+		defaultExpr = hardware.NormalizeExpression(row.DefaultExpression)
+	}
+
+	var emotionCfg *runtime.EmotionConfig
+	if row.Emotion != nil {
+		emotionCfg = &runtime.EmotionConfig{
+			Enabled:          row.Emotion.Enabled,
+			Expressiveness:   row.Emotion.Expressiveness,
+			NeutralToDefault: row.Emotion.NeutralToDefault,
+			ModulateVoice:    row.Emotion.ModulateVoice,
+		}
+		if len(row.EmotionRemaps) > 0 {
+			emotionCfg.Remap = make(map[string]string, len(row.EmotionRemaps))
+			for _, rm := range row.EmotionRemaps {
+				if strings.TrimSpace(rm.SourceExpression) != "" && strings.TrimSpace(rm.TargetExpression) != "" {
+					emotionCfg.Remap[rm.SourceExpression] = rm.TargetExpression
 				}
-				emotionCfg = &emCopy
-			}
-			if strings.TrimSpace(parsed.DefaultExpression) != "" {
-				defaultExpr = hardware.NormalizeExpression(parsed.DefaultExpression)
 			}
 		}
 	}

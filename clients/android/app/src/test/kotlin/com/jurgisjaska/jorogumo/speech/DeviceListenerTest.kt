@@ -90,4 +90,40 @@ class DeviceListenerTest {
     assertEquals(0.0, ListenerHelpers.computeRms(shortArrayOf(0, 0, 0, 0), 4), 0.001)
     assertEquals(1000.0, ListenerHelpers.computeRms(shortArrayOf(1000, -1000, 1000, -1000), 4), 0.001)
   }
+
+  @Test
+  fun isStopCommandMatchesStandaloneStopPhrasesOnly() {
+    assertTrue(ListenerHelpers.isStopCommand("stop", "Rocky"))
+    assertTrue(ListenerHelpers.isStopCommand("Please stop listening.", "Rocky"))
+    assertTrue(ListenerHelpers.isStopCommand("Rocky stop", "Rocky"))
+    assertTrue(ListenerHelpers.isStopCommand("end conversation", "TARS"))
+    assertFalse(ListenerHelpers.isStopCommand("stop talking about Mars and tell me about Venus", "Rocky"))
+    assertFalse(ListenerHelpers.isStopCommand("can you stop by the store", "Rocky"))
+  }
+
+  @Test
+  fun buildBiasingStringsIncludesActiveCharacterAndCommands() {
+    val strings = ListenerHelpers.buildBiasingStrings("Baymax")
+    assertTrue(strings.contains("Baymax"))
+    assertTrue(strings.contains("Rocky"))
+    assertTrue(strings.contains("TARS"))
+    assertTrue(strings.contains("stop"))
+  }
+
+  @Test
+  fun normalizePcm16BoostsQuietSpeechWithoutBoostingSilence() {
+    val quiet = ListenerHelpers.shortsToLittleEndianBytes(shortArrayOf(1000, -1000, 2000, -2000), 4)
+    val boosted = ListenerHelpers.normalizePcm16(quiet)
+    val peakAfter =
+      (0 until 4).maxOf { i ->
+        val lo = boosted[i * 2].toInt() and 0xFF
+        val hi = boosted[i * 2 + 1].toInt()
+        kotlin.math.abs((hi shl 8) or lo)
+      }
+    assertTrue("expected quiet PCM to be boosted, got $peakAfter", peakAfter >= 10000)
+
+    val silence = ListenerHelpers.shortsToLittleEndianBytes(shortArrayOf(20, -20, 10, -10), 4)
+    val untouched = ListenerHelpers.normalizePcm16(silence)
+    assertEquals(silence.toList(), untouched.toList())
+  }
 }

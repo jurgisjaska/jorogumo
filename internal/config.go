@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/joho/godotenv"
+	"github.com/jurgisjaska/jorogumo/internal/ai"
 	"github.com/jurgisjaska/jorogumo/internal/emotion"
 )
 
@@ -110,13 +111,26 @@ func CreateConfig() (*Config, error) {
 		serviceName = "jorogumo"
 	}
 
-	aiProvider := os.Getenv("AI_PROVIDER")
-	if aiProvider == "" {
-		aiProvider = defaultAIProvider
+	aiAPIKey := strings.TrimSpace(os.Getenv("AI_API_KEY"))
+	if aiAPIKey == "" {
+		aiAPIKey = strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
 	}
 
-	aiModel := os.Getenv("AI_MODEL")
-	if aiModel == "" {
+	aiProvider := ai.NormalizeProvider(os.Getenv("AI_PROVIDER"))
+	if aiProvider == ai.ProviderDefault {
+		if aiAPIKey != "" {
+			aiProvider = ai.ProviderGemini
+		} else {
+			aiProvider = defaultAIProvider
+		}
+	}
+
+	aiModel := strings.TrimSpace(os.Getenv("AI_MODEL"))
+	if aiProvider == ai.ProviderGemini {
+		if aiModel == "" || strings.EqualFold(aiModel, defaultAIModel) {
+			aiModel = ai.DefaultGeminiModel
+		}
+	} else if aiModel == "" {
 		aiModel = defaultAIModel
 	}
 
@@ -222,9 +236,9 @@ func CreateConfig() (*Config, error) {
 		},
 		AI: &AI{
 			Provider: aiProvider,
-			APIKey:   os.Getenv("AI_API_KEY"),
+			APIKey:   aiAPIKey,
 			Model:    aiModel,
-			BaseURL:  os.Getenv("AI_BASE_URL"),
+			BaseURL:  strings.TrimSpace(os.Getenv("AI_BASE_URL")),
 		},
 		Emotion: &Emotion{
 			Enabled:   emotionEnabled,

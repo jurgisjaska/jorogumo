@@ -3,8 +3,13 @@ package assistant
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jurgisjaska/jorogumo/internal/ai"
+	"github.com/jurgisjaska/jorogumo/internal/conversations"
+	"github.com/jurgisjaska/jorogumo/internal/database/conversation"
+	"github.com/jurgisjaska/jorogumo/internal/database/message"
 	"github.com/jurgisjaska/jorogumo/internal/emotion"
 	"github.com/jurgisjaska/jorogumo/internal/hardware"
 	"github.com/jurgisjaska/jorogumo/internal/runtime"
@@ -141,6 +146,59 @@ func TestEngineChatAndToolExecution(t *testing.T) {
 		assert.Equal(t, hardware.ExpressionPlayful, last.Segments[0].Expression)
 		assert.Equal(t, hardware.ExpressionSkeptical, last.Segments[1].Expression)
 	})
+
+	t.Run("preserves multi-turn conversation history per character and resets on character switch", func(t *testing.T) {
+		var capturedTurns [][]ai.Message
+		recordingProvider := &captureProvider{
+			reply: "Got it!",
+			onGenerate: func(req ai.Request) {
+				cp := append([]ai.Message(nil), req.Messages...)
+				capturedTurns = append(capturedTurns, cp)
+			},
+		}
+		histState := runtime.CreateState("gemini-2.5-flash")
+		histEngine := CreateEngine(recordingProvider, tools.CreateDefaultRegistry(), hw, histState)
+
+		_, err := histEngine.Chat(context.Background(), ChatRequest{Message: "My name is Jurgis"})
+		require.NoError(t, err)
+		_, err = histEngine.Chat(context.Background(), ChatRequest{Message: "What is my name?"})
+		require.NoError(t, err)
+
+		require.Len(t, capturedTurns, 2)
+		require.Len(t, capturedTurns[0], 1)
+		require.Len(t, capturedTurns[1], 3)
+		assert.Equal(t, "My name is Jurgis", capturedTurns[1][0].Content)
+		assert.Equal(t, "Got it!", capturedTurns[1][1].Content)
+		assert.Equal(t, "What is my name?", capturedTurns[1][2].Content)
+
+		// Switching character starts a clean conversation thread.
+		_, err = histState.ActivateCharacter("tars")
+		require.NoError(t, err)
+		_, err = histEngine.Chat(context.Background(), ChatRequest{Message: "Status report"})
+		require.NoError(t, err)
+
+		require.Len(t, capturedTurns, 3)
+		require.Len(t, capturedTurns[2], 1)
+		assert.Equal(t, "Status report", capturedTurns[2][0].Content)
+	})
+}
+
+type captureProvider struct {
+	reply      string
+	onGenerate func(req ai.Request)
+}
+
+func (p *captureProvider) Name() string { return "capture" }
+
+func (p *captureProvider) Generate(_ context.Context, req ai.Request) (ai.Response, error) {
+	if p.onGenerate != nil {
+		p.onGenerate(req)
+	}
+	return ai.Response{
+		Content:  p.reply,
+		Provider: p.Name(),
+		Model:    req.Model,
+	}, nil
 }
 
 func TestEngineDevCommands(t *testing.T) {
@@ -218,7 +276,22 @@ func TestEngineDevCommands(t *testing.T) {
 		require.NotEmpty(t, snap.Speech.Utterances)
 		last := snap.Speech.Utterances[len(snap.Speech.Utterances)-1]
 		assert.Equal(t, rockyResp.Reply, last.Text)
+		assert.Equal(t, 0, last.PromptChars, "instant commands should not report LLM prompt_chars")
 		assert.Greater(t, len(last.Segments), 2)
+
+		// Updating the character's demo setting updates play_demo immediately without being leaked to LLM system prompts.
+		customDemo := "Custom Rocky demo line from character settings."
+		_, err = state.UpdateLibraryCharacter("rocky", runtime.CharacterConfig{
+			Prompts: map[string]string{"demo": customDemo},
+		})
+		require.NoError(t, err)
+		customResp, err := engine.Chat(context.Background(), ChatRequest{
+			DeviceID: "android-kiosk",
+			Message:  "play demo",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, customDemo, customResp.Reply)
+		assert.NotContains(t, buildSystemPrompt(state.Character()), customDemo)
 
 		_, err = state.ActivateCharacter("tars")
 		require.NoError(t, err)
@@ -240,4 +313,226 @@ func TestEngineDevCommands(t *testing.T) {
 		assert.Equal(t, "J.A.R.V.I.S.", jarvisResp.Character)
 		assert.Contains(t, jarvisResp.Reply, "Good day, sir")
 	})
+
+	t.Run("detects question endings for follow-up listening and ends conversation on 'stop'", func(t *testing.T) {
+		assert.True(t, EndsWithQuestion("What are we building today, question?"))
+		assert.True(t, EndsWithQuestion(`Did you say "ready?"`))
+		assert.False(t, EndsWithQuestion("All systems nominal."))
+
+		var seenTurns [][]ai.Message
+		qProvider := &captureProvider{
+			reply: "Would you like me to check the system?",
+			onGenerate: func(req ai.Request) {
+				seenTurns = append(seenTurns, append([]ai.Message(nil), req.Messages...))
+			},
+		}
+		convState := runtime.CreateState("gemini-3.5-flash-lite")
+		convEngine := CreateEngine(qProvider, tools.CreateDefaultRegistry(), hw, convState)
+
+		first, err := convEngine.Chat(context.Background(), ChatRequest{
+			DeviceID: "android-kiosk",
+			Message:  "Hello Rocky",
+		})
+		require.NoError(t, err)
+		assert.True(t, first.ExpectFollowUp)
+
+		snap := convState.Snapshot()
+		require.NotEmpty(t, snap.Speech.Utterances)
+		lastUtt := snap.Speech.Utterances[len(snap.Speech.Utterances)-1]
+		assert.True(t, lastUtt.ExpectFollowUp)
+		beforeSpeechID := snap.Speech.LatestID
+
+		stopResp, err := convEngine.Chat(context.Background(), ChatRequest{
+			DeviceID: "android-kiosk",
+			Message:  "Stop.",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "command", stopResp.Provider)
+		assert.Equal(t, []string{"dev_stop_conversation"}, stopResp.ToolsUsed)
+		assert.Empty(t, stopResp.Reply)
+		assert.Equal(t, hardware.ExpressionIdle, stopResp.Expression)
+		assert.False(t, stopResp.ExpectFollowUp)
+		assert.Equal(t, beforeSpeechID, convState.Snapshot().Speech.LatestID)
+
+		// History was cleared by "stop", so the next turn starts fresh.
+		_, err = convEngine.Chat(context.Background(), ChatRequest{
+			DeviceID: "android-kiosk",
+			Message:  "New topic",
+		})
+		require.NoError(t, err)
+		require.Len(t, seenTurns, 2)
+		assert.Len(t, seenTurns[1], 1)
+		assert.Equal(t, "New topic", seenTurns[1][0].Content)
+	})
+
+	t.Run("persists conversation turns and restores context + interactions after restart", func(t *testing.T) {
+		convRepo := &memConvRepo{items: make(map[uuid.UUID]conversation.Conversation)}
+		msgRepo := &memMsgRepo{items: make(map[uuid.UUID]message.Messages)}
+		convSvc := conversations.CreateService(convRepo, msgRepo)
+
+		state1 := runtime.CreateState("gemini-3.5-flash-lite")
+		eng1 := CreateEngine(stubProvider{reply: "Nice to meet you, Jurgis!"}, tools.CreateDefaultRegistry(), hw, state1)
+		eng1.SetConversationService(convSvc)
+
+		_, err := eng1.Chat(context.Background(), ChatRequest{
+			DeviceID: "android-kiosk-1",
+			Message:  "Remember my name is Jurgis",
+		})
+		require.NoError(t, err)
+
+		// Simulate full Brain restart with fresh runtime.State and fresh Engine.
+		var restartedMessages []ai.Message
+		state2 := runtime.CreateState("gemini-3.5-flash-lite")
+		eng2 := CreateEngine(&captureProvider{
+			reply: "Your name is Jurgis!",
+			onGenerate: func(req ai.Request) {
+				restartedMessages = append([]ai.Message(nil), req.Messages...)
+			},
+		}, tools.CreateDefaultRegistry(), hw, state2)
+		eng2.SetConversationService(convSvc)
+		require.NoError(t, eng2.BootstrapHistory())
+
+		// Admin Assistant Log is hydrated immediately on startup.
+		require.Len(t, state2.Snapshot().Interactions, 1)
+		assert.Equal(t, "Remember my name is Jurgis", state2.Snapshot().Interactions[0].UserInput)
+
+		// Next turn receives the persisted history from before the restart.
+		_, err = eng2.Chat(context.Background(), ChatRequest{
+			DeviceID: "android-kiosk-1",
+			Message:  "What is my name?",
+		})
+		require.NoError(t, err)
+		require.Len(t, restartedMessages, 3)
+		assert.Equal(t, "Remember my name is Jurgis", restartedMessages[0].Content)
+		assert.Equal(t, "Nice to meet you, Jurgis!", restartedMessages[1].Content)
+		assert.Equal(t, "What is my name?", restartedMessages[2].Content)
+	})
+}
+
+type memConvRepo struct {
+	items map[uuid.UUID]conversation.Conversation
+	order []uuid.UUID
+}
+
+func (r *memConvRepo) Find(id uuid.UUID) (*conversation.Conversation, error) {
+	c, ok := r.items[id]
+	if !ok || c.DeletedAt != nil {
+		return nil, conversations.ErrConversationNotFound
+	}
+	return &c, nil
+}
+
+func (r *memConvRepo) FindLatestByCharacterID(characterID uuid.UUID) (*conversation.Conversation, error) {
+	for i := len(r.order) - 1; i >= 0; i-- {
+		c := r.items[r.order[i]]
+		if c.DeletedAt == nil && c.CharacterID == characterID {
+			return &c, nil
+		}
+	}
+	return nil, nil
+}
+
+func (r *memConvRepo) FindMany(limit int) (conversation.Conversations, error) {
+	out := make(conversation.Conversations, 0, len(r.order))
+	for i := len(r.order) - 1; i >= 0; i-- {
+		c := r.items[r.order[i]]
+		if c.DeletedAt == nil {
+			out = append(out, c)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (r *memConvRepo) FindManyByCharacterID(characterID uuid.UUID, limit int) (conversation.Conversations, error) {
+	all, _ := r.FindMany(0)
+	out := make(conversation.Conversations, 0, len(all))
+	for _, c := range all {
+		if c.CharacterID == characterID {
+			out = append(out, c)
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (r *memConvRepo) Create(entity *conversation.Conversation) error {
+	r.items[entity.ID] = *entity
+	r.order = append(r.order, entity.ID)
+	return nil
+}
+
+func (r *memConvRepo) Update(entity *conversation.Conversation) error {
+	r.items[entity.ID] = *entity
+	return nil
+}
+
+func (r *memConvRepo) Touch(id uuid.UUID) error {
+	if c, ok := r.items[id]; ok {
+		now := time.Now().UTC()
+		c.UpdatedAt = &now
+		r.items[id] = c
+	}
+	return nil
+}
+
+func (r *memConvRepo) End(id uuid.UUID, endedAt time.Time, deviceLabel, userInput string) error {
+	if c, ok := r.items[id]; ok {
+		c.EndedAt = &endedAt
+		if userInput != "" {
+			c.EndedByInput = &userInput
+		}
+		if deviceLabel != "" {
+			c.EndedDeviceLabel = &deviceLabel
+		}
+		c.UpdatedAt = &endedAt
+		r.items[id] = c
+	}
+	return nil
+}
+
+func (r *memConvRepo) Delete(id uuid.UUID) error {
+	if c, ok := r.items[id]; ok {
+		now := time.Now().UTC()
+		c.DeletedAt = &now
+		r.items[id] = c
+	}
+	return nil
+}
+
+type memMsgRepo struct {
+	items map[uuid.UUID]message.Messages
+}
+
+func (r *memMsgRepo) Find(id uuid.UUID) (*message.Message, error) {
+	return nil, conversations.ErrConversationNotFound
+}
+
+func (r *memMsgRepo) FindManyByConversationID(conversationID uuid.UUID, limit int) (message.Messages, error) {
+	list := append(message.Messages(nil), r.items[conversationID]...)
+	if limit > 0 && len(list) > limit {
+		list = list[:limit]
+	}
+	return list, nil
+}
+
+func (r *memMsgRepo) FindRecentByConversationID(conversationID uuid.UUID, limit int) (message.Messages, error) {
+	list := append(message.Messages(nil), r.items[conversationID]...)
+	if limit > 0 && len(list) > limit {
+		list = list[len(list)-limit:]
+	}
+	return list, nil
+}
+
+func (r *memMsgRepo) Create(entity *message.Message) error {
+	r.items[entity.ConversationID] = append(r.items[entity.ConversationID], *entity)
+	return nil
+}
+
+func (r *memMsgRepo) Update(entity *message.Message) error {
+	return nil
 }

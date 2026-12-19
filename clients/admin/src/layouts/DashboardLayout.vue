@@ -3,12 +3,14 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 import {
   IconAdjustments,
+  IconCommand,
   IconDevices,
   IconExternalLink,
   IconMoon,
   IconPlayerStop,
   IconRobot,
   IconSun,
+  IconTools,
   IconVolume,
 } from '@tabler/icons-vue'
 import { useJorogumo } from '../composables/useJorogumo'
@@ -19,6 +21,8 @@ const {
   character,
   characters,
   devices,
+  tools,
+  commands,
   connected,
   errorMessage,
   selectedTargetDeviceId,
@@ -159,6 +163,30 @@ onUnmounted(() => {
                 </span>
                 <span class="nav-link-title">Character Library</span>
                 <span class="badge badge-sm bg-secondary-lt ms-2">{{ characters.length }}</span>
+              </RouterLink>
+            </li>
+
+            <li class="nav-item" :class="{ active: route.name === 'commands' }">
+              <RouterLink to="/commands" class="nav-link" :class="{ active: route.name === 'commands' }">
+                <span class="nav-link-icon d-inline-block">
+                  <IconCommand :size="18" stroke-width="1.75" />
+                </span>
+                <span class="nav-link-title">Commands</span>
+                <span class="badge badge-sm bg-indigo-lt text-indigo ms-2">
+                  {{ commands.filter((c) => c.is_enabled).length }}/{{ commands.length }}
+                </span>
+              </RouterLink>
+            </li>
+
+            <li class="nav-item" :class="{ active: route.name === 'tools' }">
+              <RouterLink to="/tools" class="nav-link" :class="{ active: route.name === 'tools' }">
+                <span class="nav-link-icon d-inline-block">
+                  <IconTools :size="18" stroke-width="1.75" />
+                </span>
+                <span class="nav-link-title">Tools</span>
+                <span class="badge badge-sm bg-teal-lt text-teal ms-2">
+                  {{ tools.filter((t) => t.is_enabled).length }}/{{ tools.length }}
+                </span>
               </RouterLink>
             </li>
 

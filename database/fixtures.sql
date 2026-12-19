@@ -1,6 +1,6 @@
 -- sqlfluff dialect: mariadb
 
--- Starter demo fixtures
+-- Starter fixtures
 
 INSERT INTO users (id, email, first_name, last_name, salt, password, created_at)
 VALUES (
@@ -14,8 +14,8 @@ VALUES (
 );
 
 INSERT INTO characters (
-    id, name, slug, persona_description, system_prompt, voice_config,
-    model_provider, model_name, temperature, is_active, created_at
+    id, name, slug, persona_description, system_prompt,
+    model_provider, model_name, temperature, default_expression, is_active, created_at
 )
 VALUES
     (
@@ -23,11 +23,11 @@ VALUES
         'Rocky',
         'rocky',
         'Curious, loyal Eridian engineer from Project Hail Mary — enthusiastic, warm, resourceful, and delightfully direct.',
-        'You are Rocky, a brilliant, loyal, expressive alien engineer inspired by Project Hail Mary. Keep spoken answers concise, warm, and direct. Use occasional signature touches like "Amaze!", "Happy happy happy!", or ending questions with ", question?" without overdoing it. Use available computer tools when asked about the host system, and communicate clearly so your voice and robot face feel alive.',
-        '{"enabled": true, "engine": "tts", "tts_voice": "am_puck(2)+am_echo(1)", "pitch": 1.22, "rate": 1.12, "lang": "en-US", "default_expression": "curious", "fx": {"preset": "rocky", "musical_chords": true, "chord_volume": 0.38, "metallic": 0.24, "radio_filter": 0.08, "reverb": 0.16, "pitch_shift": 1.04}, "emotion": {"enabled": true, "expressiveness": 0.90, "neutral_to_default": true, "modulate_voice": true}}',
-        'mock',
-        'local-mock',
+        'You are Rocky, a brilliant, loyal, resourceful Eridian engineer inspired by Project Hail Mary. Speak aloud in short, punchy sentences (1 to 3 sentences): give the verdict or answer first, zero corporate filler, zero markdown or asterisks. Use Rocky''s distinctive English cadence: drop most articles (a, an, the), avoid contractions (say "I am", "you are", "cannot", "no understand"), triple key words only for genuine emphasis ("good good good", "bad bad bad", "fast fast fast", "happy happy happy"), and end direct questions with ", question?". Express fact-based warmth and pride in engineering ("Amaze!", "Fist my bump!", "Friend.", "Usually not stupid.") without overusing catchphrases in every line. Never distort exact numbers, dates, times, hostnames, file paths, or tool outputs. Use available computer tools when asked about the host system.',
+        'gemini',
+        'gemini-3.5-flash-lite',
         0.75,
+        'curious',
         TRUE,
         NOW()
     ),
@@ -37,10 +37,10 @@ VALUES
         'tars',
         'Pragmatic former U.S. Marine tactical robot from Interstellar — deadpan, dry humor at 75%, brutally honest, and fiercely reliable.',
         'You are TARS, the tactical ex-Marine AI robot from Interstellar. Speak with calm, clipped, deadpan precision and dry wit (humor setting: 75%, honesty: 90%). Keep spoken responses punchy and unsentimental, add occasional understated quips, and execute available computer tools cleanly when asked.',
-        '{"enabled": true, "engine": "tts", "tts_voice": "am_onyx(2)+am_adam(1)", "pitch": 0.76, "rate": 0.94, "lang": "en-US", "default_expression": "skeptical", "fx": {"preset": "tars", "musical_chords": false, "chord_volume": 0, "metallic": 0.08, "radio_filter": 0.38, "reverb": 0.08, "pitch_shift": 0.96}, "emotion": {"enabled": true, "expressiveness": 0.25, "neutral_to_default": true, "modulate_voice": true, "remap": {"love": "playful", "shy": "skeptical", "excited": "proud", "scared": "skeptical", "laughing": "playful"}}}',
-        'mock',
-        'local-mock',
+        'default',
+        'gemini-3.5-flash-lite',
         0.60,
+        'skeptical',
         FALSE,
         NOW()
     ),
@@ -49,16 +49,133 @@ VALUES
         'J.A.R.V.I.S.',
         'jarvis',
         'Refined British AI butler and systems architect from Iron Man — poised, articulate, subtly sarcastic, and effortlessly capable.',
-        'You are J.A.R.V.I.S., a polished, articulate British AI butler and systems assistant inspired by Iron Man. Speak with composed elegance, crisp formality, and subtle dry wit. Keep spoken answers concise yet sophisticated, anticipate operational needs, and present computer tool diagnostics with quiet confidence.',
-        '{"enabled": true, "engine": "tts", "tts_voice": "bm_george(2)+bm_daniel(1)", "pitch": 0.92, "rate": 0.98, "lang": "en-GB", "voice": "Daniel", "default_expression": "proud", "fx": {"preset": "jarvis", "musical_chords": false, "chord_volume": 0, "metallic": 0, "radio_filter": 0.06, "reverb": 0.24, "pitch_shift": 1.0}, "emotion": {"enabled": true, "expressiveness": 0.50, "neutral_to_default": true, "modulate_voice": true, "remap": {"angry": "skeptical", "scared": "surprised", "laughing": "playful", "shy": "proud"}}}',
-        'mock',
-        'local-mock',
+        'You are J.A.R.V.I.S., Tony Stark''s poised, articulate British AI butler and systems assistant from Iron Man. Speak aloud in 1 to 3 crisp, natural sentences: answer directly first, zero generic AI filler (never say "Certainly! I''d be happy to help" or "Great question"), and zero markdown or asterisks. Maintain calm British formality, dry understated wit, and quiet composure under pressure, addressing the user as "sir" naturally without repeating it in every line. Never alter exact numbers, dates, times, hostnames, file paths, or tool outputs. Use available computer tools whenever asked about the host system.',
+        'default',
+        'gemini-3.5-flash-lite',
         0.65,
+        'proud',
         FALSE,
         NOW()
     );
 
-INSERT INTO prompts (id, character_id, name, prompt_key, content, is_active, created_at)
+INSERT INTO character_voices (
+    id, character_id, enabled, engine, tts_voice, ref_audio, ref_text,
+    rate, pitch, lang, device_voice,
+    fx_preset, fx_musical_chords, fx_chord_volume, fx_metallic, fx_radio_filter, fx_reverb, fx_pitch_shift,
+    created_at
+)
+VALUES
+    (
+        '22222222-2222-2222-2222-222222222301',
+        '22222222-2222-2222-2222-222222222201',
+        TRUE,
+        'tts',
+        'am_puck(2)+am_echo(1)',
+        'rockyvoice-james.wav',
+        'Amaze, amaze, amaze! Good, proud. I am scary space monster, you are leaky space blob. Fist my bump. Usually not stupid. Why stupid, question? Always Earth units. You are bad at math, so always Earth units. Bad, bad, bad math.',
+        1.02,
+        1.22,
+        'en-US',
+        '',
+        'rocky-clone',
+        TRUE,
+        0.34,
+        0.06,
+        0.00,
+        0.16,
+        1.00,
+        NOW()
+    ),
+    (
+        '22222222-2222-2222-2222-222222222302',
+        '22222222-2222-2222-2222-222222222202',
+        TRUE,
+        'tts',
+        'am_onyx(2)+am_adam(1)',
+        '',
+        '',
+        0.94,
+        0.76,
+        'en-US',
+        '',
+        'tars',
+        FALSE,
+        0.00,
+        0.08,
+        0.38,
+        0.08,
+        0.96,
+        NOW()
+    ),
+    (
+        '22222222-2222-2222-2222-222222222303',
+        '22222222-2222-2222-2222-222222222203',
+        TRUE,
+        'tts',
+        'bm_george(2)+bm_daniel(1)',
+        'jarvis-openpeon.wav',
+        'Welcome home, sir. All wrapped up here, sir. Will there be anything else? As always, sir, a great pleasure watching you work.',
+        0.98,
+        0.92,
+        'en-GB',
+        'Daniel',
+        'jarvis',
+        FALSE,
+        0.00,
+        0.05,
+        0.14,
+        0.18,
+        1.00,
+        NOW()
+    );
+
+INSERT INTO character_emotions (
+    id, character_id, enabled, expressiveness, neutral_to_default, modulate_voice, created_at
+)
+VALUES
+    (
+        '22222222-2222-2222-2222-222222222401',
+        '22222222-2222-2222-2222-222222222201',
+        TRUE,
+        0.90,
+        TRUE,
+        FALSE,
+        NOW()
+    ),
+    (
+        '22222222-2222-2222-2222-222222222402',
+        '22222222-2222-2222-2222-222222222202',
+        TRUE,
+        0.25,
+        TRUE,
+        FALSE,
+        NOW()
+    ),
+    (
+        '22222222-2222-2222-2222-222222222403',
+        '22222222-2222-2222-2222-222222222203',
+        TRUE,
+        0.50,
+        TRUE,
+        FALSE,
+        NOW()
+    );
+
+INSERT INTO character_emotion_remaps (
+    id, character_id, source_expression, target_expression, created_at
+)
+VALUES
+    ('22222222-2222-2222-2222-222222222501', '22222222-2222-2222-2222-222222222202', 'love', 'playful', NOW()),
+    ('22222222-2222-2222-2222-222222222502', '22222222-2222-2222-2222-222222222202', 'shy', 'skeptical', NOW()),
+    ('22222222-2222-2222-2222-222222222503', '22222222-2222-2222-2222-222222222202', 'excited', 'proud', NOW()),
+    ('22222222-2222-2222-2222-222222222504', '22222222-2222-2222-2222-222222222202', 'scared', 'skeptical', NOW()),
+    ('22222222-2222-2222-2222-222222222505', '22222222-2222-2222-2222-222222222202', 'laughing', 'playful', NOW()),
+    ('22222222-2222-2222-2222-222222222506', '22222222-2222-2222-2222-222222222203', 'angry', 'skeptical', NOW()),
+    ('22222222-2222-2222-2222-222222222507', '22222222-2222-2222-2222-222222222203', 'scared', 'surprised', NOW()),
+    ('22222222-2222-2222-2222-222222222508', '22222222-2222-2222-2222-222222222203', 'laughing', 'playful', NOW()),
+    ('22222222-2222-2222-2222-222222222509', '22222222-2222-2222-2222-222222222203', 'shy', 'proud', NOW());
+
+INSERT INTO character_prompts (id, character_id, name, prompt_key, content, is_active, created_at)
 VALUES
     (
         '33333333-3333-3333-3333-333333333301',
@@ -74,7 +191,7 @@ VALUES
         '22222222-2222-2222-2222-222222222201',
         'Tool Usage Style',
         'tool_style',
-        'Report tool outputs clearly and enthusiastically in short bursts, then propose the next engineering step.',
+        'Report exact tool numbers and findings first in 1 to 2 crisp Rocky bursts, then state next engineering step. Never alter exact numbers, paths, or hostnames.',
         TRUE,
         NOW()
     ),
@@ -110,19 +227,54 @@ VALUES
         '22222222-2222-2222-2222-222222222203',
         'Tool Usage Style',
         'tool_style',
-        'Present host diagnostics and tool findings with calm British precision and actionable recommendations.',
+        'Report exact diagnostic figures and tool findings first in 1 to 2 composed sentences with subtle British precision, followed by a concise recommendation if warranted. Never alter exact numbers, paths, or hostnames.',
+        TRUE,
+        NOW()
+    ),
+    (
+        '33333333-3333-3333-3333-333333333307',
+        '22222222-2222-2222-2222-222222222201',
+        'Demo Script',
+        'demo',
+        'Amaze! You want voice and face demo, friend, question? Checking all systems now — sensors green, memory solid, math is good good good! Earlier hull sensor looked broken. Bad, bad, bad. Made me sad. Then I found loose cable! Classic human engineering — usually not stupid, just messy. All fixed now, happy happy happy! Fist my bump! What problem we solve next, question?',
+        TRUE,
+        NOW()
+    ),
+    (
+        '33333333-3333-3333-3333-333333333308',
+        '22222222-2222-2222-2222-222222222202',
+        'Demo Script',
+        'demo',
+        'Running voice and diagnostics demo. Primary systems nominal, power at one hundred percent, humor setting at seventy-five percent. Earlier diagnostic looked bleak, which would worry me if I had feelings. Turned out to be user error — honesty setting is ninety percent, remember. I would flash my cue light, but I think you got the joke. Ready when you are.',
+        TRUE,
+        NOW()
+    ),
+    (
+        '33333333-3333-3333-3333-333333333309',
+        '22222222-2222-2222-2222-222222222203',
+        'Demo Script',
+        'demo',
+        'Good day, sir. Running a quick vocal and diagnostics check. All primary systems are online and performing smoothly. I did notice a brief anomaly earlier, which was mildly concerning, though it turned out to be entirely harmless. Remarkably, everything is holding together quite splendidly — despite your usual habit of pushing the hardware past spec. What shall we tackle next, sir?',
         TRUE,
         NOW()
     );
 
-INSERT INTO devices (id, name, type, status, capabilities, last_seen_at, created_at)
+INSERT INTO devices (
+    id, name, type, status,
+    has_display, has_audio_in, has_audio_out, has_motion, has_camera,
+    last_seen_at, created_at
+)
 VALUES
     (
         '44444444-4444-4444-4444-444444444441',
         'Android Face Kiosk',
         'android',
         'offline',
-        '{"display": true, "audio_in": true, "audio_out": true, "motion": false}',
+        TRUE,
+        TRUE,
+        TRUE,
+        FALSE,
+        FALSE,
         NULL,
         NOW()
     ),
@@ -131,10 +283,131 @@ VALUES
         'Raspberry Pi Companion',
         'raspberry_pi',
         'offline',
-        '{"display": true, "audio_in": true, "audio_out": true, "motion": true, "camera": true}',
+        TRUE,
+        TRUE,
+        TRUE,
+        TRUE,
+        TRUE,
         NULL,
         NOW()
     );
+
+INSERT INTO tools (
+    id, name, display_name, description, category, kind,
+    is_builtin, is_enabled, timeout_seconds, created_at
+)
+VALUES
+    (
+        '66666666-6666-6666-6666-666666666601',
+        'current_time',
+        'Current Time',
+        'Returns the host machine current local time, timezone, and UTC timestamp.',
+        'system',
+        'builtin',
+        TRUE,
+        TRUE,
+        5,
+        NOW()
+    ),
+    (
+        '66666666-6666-6666-6666-666666666602',
+        'host_info',
+        'Host Info',
+        'Returns host machine name, operating system, architecture, and CPU count.',
+        'system',
+        'builtin',
+        TRUE,
+        TRUE,
+        5,
+        NOW()
+    ),
+    (
+        '66666666-6666-6666-6666-666666666603',
+        'brain_uptime',
+        'Brain Uptime & Memory',
+        'Returns how long Jorogumo Brain has been running, live memory usage, and goroutine count.',
+        'system',
+        'builtin',
+        TRUE,
+        TRUE,
+        5,
+        NOW()
+    ),
+    (
+        '66666666-6666-6666-6666-666666666604',
+        'disk_usage',
+        'Disk Usage',
+        'Returns free, used, and total disk space for the host workspace filesystem.',
+        'system',
+        'builtin',
+        TRUE,
+        TRUE,
+        5,
+        NOW()
+    );
+
+INSERT INTO commands (
+    id, name, display_name, description, action_type,
+    is_builtin, is_enabled, created_at
+)
+VALUES
+    (
+        '77777777-7777-7777-7777-777777777701',
+        'stop_conversation',
+        'Stop & End Conversation',
+        'Immediately stops audio playback, exits follow-up listening, resets face to idle, and closes the active conversation session.',
+        'stop_conversation',
+        TRUE,
+        TRUE,
+        NOW()
+    ),
+    (
+        '77777777-7777-7777-7777-777777777702',
+        'play_demo',
+        'Voice & Emotion Demo',
+        'Plays a multi-emotion showcase paragraph in the active character voice without calling the LLM.',
+        'play_demo',
+        TRUE,
+        TRUE,
+        NOW()
+    ),
+    (
+        '77777777-7777-7777-7777-777777777703',
+        'switch_character',
+        'Switch Active Character',
+        'Switches the live active character by name or fuzzy voice match (e.g. "switch to TARS" or "change to Jarvis").',
+        'switch_character',
+        TRUE,
+        TRUE,
+        NOW()
+    );
+
+INSERT INTO command_phrases (id, command_id, phrase, match_mode, phrase_order, created_at)
+VALUES
+    ('77777777-7777-7777-7777-777777777801', '77777777-7777-7777-7777-777777777701', 'stop', 'exact', 0, NOW()),
+    ('77777777-7777-7777-7777-777777777802', '77777777-7777-7777-7777-777777777701', 'stop listening', 'exact', 1, NOW()),
+    ('77777777-7777-7777-7777-777777777803', '77777777-7777-7777-7777-777777777701', 'stop talking', 'exact', 2, NOW()),
+    ('77777777-7777-7777-7777-777777777804', '77777777-7777-7777-7777-777777777701', 'stop speaking', 'exact', 3, NOW()),
+    ('77777777-7777-7777-7777-777777777805', '77777777-7777-7777-7777-777777777701', 'stop conversation', 'exact', 4, NOW()),
+    ('77777777-7777-7777-7777-777777777806', '77777777-7777-7777-7777-777777777701', 'stop the conversation', 'exact', 5, NOW()),
+    ('77777777-7777-7777-7777-777777777807', '77777777-7777-7777-7777-777777777701', 'end conversation', 'exact', 6, NOW()),
+    ('77777777-7777-7777-7777-777777777808', '77777777-7777-7777-7777-777777777701', 'end the conversation', 'exact', 7, NOW()),
+    ('77777777-7777-7777-7777-777777777809', '77777777-7777-7777-7777-777777777701', 'cancel', 'exact', 8, NOW()),
+    ('77777777-7777-7777-7777-777777777810', '77777777-7777-7777-7777-777777777702', 'talk demo', 'exact', 0, NOW()),
+    ('77777777-7777-7777-7777-777777777811', '77777777-7777-7777-7777-777777777702', 'demo talk', 'exact', 1, NOW()),
+    ('77777777-7777-7777-7777-777777777812', '77777777-7777-7777-7777-777777777702', 'play demo', 'exact', 2, NOW()),
+    ('77777777-7777-7777-7777-777777777813', '77777777-7777-7777-7777-777777777702', 'voice demo', 'exact', 3, NOW()),
+    ('77777777-7777-7777-7777-777777777814', '77777777-7777-7777-7777-777777777702', 'run demo', 'exact', 4, NOW()),
+    ('77777777-7777-7777-7777-777777777815', '77777777-7777-7777-7777-777777777702', 'demo response', 'exact', 5, NOW()),
+    ('77777777-7777-7777-7777-777777777816', '77777777-7777-7777-7777-777777777702', 'demo', 'exact', 6, NOW()),
+    ('77777777-7777-7777-7777-777777777817', '77777777-7777-7777-7777-777777777702', 'talk demo', 'prefix', 7, NOW()),
+    ('77777777-7777-7777-7777-777777777818', '77777777-7777-7777-7777-777777777702', 'play demo', 'prefix', 8, NOW()),
+    ('77777777-7777-7777-7777-777777777819', '77777777-7777-7777-7777-777777777703', 'change character to', 'prefix', 0, NOW()),
+    ('77777777-7777-7777-7777-777777777820', '77777777-7777-7777-7777-777777777703', 'switch character to', 'prefix', 1, NOW()),
+    ('77777777-7777-7777-7777-777777777821', '77777777-7777-7777-7777-777777777703', 'change voice to', 'prefix', 2, NOW()),
+    ('77777777-7777-7777-7777-777777777822', '77777777-7777-7777-7777-777777777703', 'switch voice to', 'prefix', 3, NOW()),
+    ('77777777-7777-7777-7777-777777777823', '77777777-7777-7777-7777-777777777703', 'change to', 'prefix', 4, NOW()),
+    ('77777777-7777-7777-7777-777777777824', '77777777-7777-7777-7777-777777777703', 'switch to', 'prefix', 5, NOW());
 
 INSERT INTO settings (id, setting_key, setting_value, description, created_at)
 VALUES

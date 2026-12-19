@@ -14,6 +14,7 @@ import (
 
 	"github.com/jurgisjaska/jorogumo/internal/ai"
 	"github.com/jurgisjaska/jorogumo/internal/assistant"
+	"github.com/jurgisjaska/jorogumo/internal/commands"
 	"github.com/jurgisjaska/jorogumo/internal/hardware"
 	"github.com/jurgisjaska/jorogumo/internal/runtime"
 	"github.com/jurgisjaska/jorogumo/internal/tools"
@@ -573,5 +574,163 @@ func TestAdminDashboardAndDeviceRoutes(t *testing.T) {
 		assert.Contains(t, rec.Body.String(), `"text":"talk demo"`)
 		assert.Contains(t, gotPrompt, "Rocky")
 		assert.Contains(t, gotPrompt, "J.A.R.V.I.S.")
+	})
+
+	t.Run("returns AI provider status including Gemini availability", func(t *testing.T) {
+		router := ai.CreateRouter(ai.Config{
+			Provider: ai.ProviderGemini,
+			APIKey:   "test-key",
+			Model:    "gemini-2.5-flash",
+			BaseURL:  "https://gemini.test/v1beta",
+		})
+		router.Gemini().SetHTTPClient(&http.Client{
+			Transport: stubTTSTransport(func(r *http.Request) (*http.Response, error) {
+				require.Equal(t, "/v1beta/models", r.URL.Path)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewBufferString(`{"models":[{"name":"models/gemini-2.5-flash","displayName":"Gemini 2.5 Flash","supportedGenerationMethods":["generateContent"]}]}`)),
+				}, nil
+			}),
+		})
+
+		aiEcho := echo.New()
+		aiState := runtime.CreateState("gemini-2.5-flash")
+		aiHw := hardware.CreateMockController("mock", hardware.Capabilities{Display: true})
+		aiEngine := assistant.CreateEngine(router, tools.CreateDefaultRegistry(), aiHw, aiState)
+		CreateAdmin(aiEcho, aiEngine, aiState, aiHw).SetAIRouter(router)
+
+		req := httptest.NewRequest(http.MethodGet, "/admin/ai/status", nil)
+		rec := httptest.NewRecorder()
+		aiEcho.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Contains(t, rec.Body.String(), `"default_provider":"gemini"`)
+		assert.Contains(t, rec.Body.String(), `"available":true`)
+		assert.Contains(t, rec.Body.String(), `"gemini-2.5-flash"`)
+	})
+
+	t.Run("ends conversation cleanly via POST /admin/conversation/end", func(t *testing.T) {
+		state.SetExpression(hardware.ExpressionListening)
+		beforeStop := state.Snapshot().Speech.StopSeq
+
+		req := httptest.NewRequest(http.MethodPost, "/admin/conversation/end", bytes.NewBufferString(`{"device_id":"android-kiosk","message":"stop"}`))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, hardware.ExpressionIdle, state.Character().Expression)
+		assert.Greater(t, state.Snapshot().Speech.StopSeq, beforeStop)
+	})
+
+	t.Run("lists, toggles, creates, tests, and deletes tools via /admin/tools", func(t *testing.T) {
+		toolEcho := echo.New()
+		toolState := runtime.CreateState("local-mock")
+		toolHw := hardware.CreateMockController("mock", hardware.Capabilities{Display: true})
+		reg := tools.CreateDefaultRegistry()
+		toolEngine := assistant.CreateEngine(ai.CreateMockProvider("local-mock"), reg, toolHw, toolState)
+		CreateAdmin(toolEcho, toolEngine, toolState, toolHw).SetToolRegistry(reg)
+
+		// List built-ins.
+		listReq := httptest.NewRequest(http.MethodGet, "/admin/tools", nil)
+		listRec := httptest.NewRecorder()
+		toolEcho.ServeHTTP(listRec, listReq)
+		require.Equal(t, http.StatusOK, listRec.Code)
+		assert.Contains(t, listRec.Body.String(), `"current_time"`)
+		assert.Contains(t, listRec.Body.String(), `"disk_usage"`)
+
+		// Toggle built-in disabled.
+		toggleReq := httptest.NewRequest(http.MethodPost, "/admin/tools/host_info/toggle", bytes.NewBufferString(`{"is_enabled":false}`))
+		toggleReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		toggleRec := httptest.NewRecorder()
+		toolEcho.ServeHTTP(toggleRec, toggleReq)
+		require.Equal(t, http.StatusOK, toggleRec.Code)
+		assert.Contains(t, toggleRec.Body.String(), `"is_enabled":false`)
+
+		// Create custom command tool.
+		createReq := httptest.NewRequest(http.MethodPost, "/admin/tools", bytes.NewBufferString(`{
+			"name": "say_hi",
+			"display_name": "Say Hi",
+			"description": "Returns a friendly greeting.",
+			"kind": "command",
+			"is_enabled": true,
+			"command_template": "printf 'hi %s' {{who}}",
+			"parameters": [{"name":"who","type":"string","required":true,"default_value":"friend"}]
+		}`))
+		createReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		createRec := httptest.NewRecorder()
+		toolEcho.ServeHTTP(createRec, createReq)
+		require.Equal(t, http.StatusCreated, createRec.Code)
+		assert.Contains(t, createRec.Body.String(), `"say_hi"`)
+
+		// Test-execute custom tool.
+		testReq := httptest.NewRequest(http.MethodPost, "/admin/tools/say_hi/test", bytes.NewBufferString(`{"arguments":{"who":"Rocky"}}`))
+		testReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		testRec := httptest.NewRecorder()
+		toolEcho.ServeHTTP(testRec, testReq)
+		require.Equal(t, http.StatusOK, testRec.Code)
+		assert.Contains(t, testRec.Body.String(), `"output":"hi Rocky"`)
+
+		// Built-in delete is blocked; custom delete succeeds.
+		delBuiltinReq := httptest.NewRequest(http.MethodDelete, "/admin/tools/current_time", nil)
+		delBuiltinRec := httptest.NewRecorder()
+		toolEcho.ServeHTTP(delBuiltinRec, delBuiltinReq)
+		assert.Equal(t, http.StatusBadRequest, delBuiltinRec.Code)
+
+		delCustomReq := httptest.NewRequest(http.MethodDelete, "/admin/tools/say_hi", nil)
+		delCustomRec := httptest.NewRecorder()
+		toolEcho.ServeHTTP(delCustomRec, delCustomReq)
+		assert.Equal(t, http.StatusOK, delCustomRec.Code)
+	})
+
+	t.Run("lists, toggles, creates, tests, and deletes commands via /admin/commands", func(t *testing.T) {
+		cmdEcho := echo.New()
+		cmdState := runtime.CreateState("local-mock")
+		cmdHw := hardware.CreateMockController("mock", hardware.Capabilities{Display: true})
+		cmdReg := commands.CreateDefaultRegistry()
+		cmdEngine := assistant.CreateEngine(ai.CreateMockProvider("local-mock"), tools.CreateDefaultRegistry(), cmdHw, cmdState)
+		cmdEngine.SetCommandRegistry(cmdReg)
+		CreateAdmin(cmdEcho, cmdEngine, cmdState, cmdHw).SetCommandRegistry(cmdReg)
+
+		listReq := httptest.NewRequest(http.MethodGet, "/admin/commands", nil)
+		listRec := httptest.NewRecorder()
+		cmdEcho.ServeHTTP(listRec, listReq)
+		require.Equal(t, http.StatusOK, listRec.Code)
+		assert.Contains(t, listRec.Body.String(), `"stop_conversation"`)
+		assert.Contains(t, listRec.Body.String(), `"play_demo"`)
+
+		createReq := httptest.NewRequest(http.MethodPost, "/admin/commands", bytes.NewBufferString(`{
+			"name": "goodnight_mode",
+			"display_name": "Goodnight Mode",
+			"description": "Puts face into sleepy mode and says goodnight.",
+			"action_type": "speak",
+			"is_enabled": true,
+			"reply_template": "You sleep, I watch!",
+			"target_expression": "sleepy",
+			"phrases": [{"phrase": "goodnight", "match_mode": "exact"}]
+		}`))
+		createReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		createRec := httptest.NewRecorder()
+		cmdEcho.ServeHTTP(createRec, createReq)
+		require.Equal(t, http.StatusCreated, createRec.Code)
+
+		matchReq := httptest.NewRequest(http.MethodPost, "/admin/commands/test-match", bytes.NewBufferString(`{"input":"Hey goodnight!"}`))
+		matchReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		matchRec := httptest.NewRecorder()
+		cmdEcho.ServeHTTP(matchRec, matchReq)
+		require.Equal(t, http.StatusOK, matchRec.Code)
+		assert.Contains(t, matchRec.Body.String(), `"matched":true`)
+		assert.Contains(t, matchRec.Body.String(), `"goodnight_mode"`)
+
+		delBuiltinReq := httptest.NewRequest(http.MethodDelete, "/admin/commands/stop_conversation", nil)
+		delBuiltinRec := httptest.NewRecorder()
+		cmdEcho.ServeHTTP(delBuiltinRec, delBuiltinReq)
+		assert.Equal(t, http.StatusBadRequest, delBuiltinRec.Code)
+
+		delCustomReq := httptest.NewRequest(http.MethodDelete, "/admin/commands/goodnight_mode", nil)
+		delCustomRec := httptest.NewRecorder()
+		cmdEcho.ServeHTTP(delCustomRec, delCustomReq)
+		assert.Equal(t, http.StatusOK, delCustomRec.Code)
 	})
 }

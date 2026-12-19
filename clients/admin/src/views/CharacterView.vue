@@ -38,7 +38,7 @@ const EMOTION_PRESETS: EmotionPreset[] = [
   {
     id: 'rocky',
     label: 'Expressive (Rocky)',
-    config: { enabled: true, expressiveness: 0.9, neutral_to_default: true, modulate_voice: true, remap: {} },
+    config: { enabled: true, expressiveness: 0.9, neutral_to_default: true, modulate_voice: false, remap: {} },
   },
   {
     id: 'tars',
@@ -47,7 +47,7 @@ const EMOTION_PRESETS: EmotionPreset[] = [
       enabled: true,
       expressiveness: 0.25,
       neutral_to_default: true,
-      modulate_voice: true,
+      modulate_voice: false,
       remap: { love: 'playful', shy: 'skeptical', excited: 'proud', scared: 'skeptical', laughing: 'playful' },
     },
   },
@@ -58,7 +58,7 @@ const EMOTION_PRESETS: EmotionPreset[] = [
       enabled: true,
       expressiveness: 0.5,
       neutral_to_default: true,
-      modulate_voice: true,
+      modulate_voice: false,
       remap: { angry: 'skeptical', scared: 'surprised', laughing: 'playful', shy: 'proud' },
     },
   },
@@ -83,6 +83,12 @@ const FALLBACK_FX_PRESETS: FXPresetInfo[] = [
     profile: { preset: 'rocky', musical_chords: true, chord_volume: 0.38, metallic: 0.24, radio_filter: 0.08, reverb: 0.16, pitch_shift: 1.04 },
   },
   {
+    id: 'rocky-clone',
+    label: 'Rocky Cloned Voice (Chords + Light Sheen)',
+    description: 'Word-mapped Eridian chords with minimal metallic coloring so cloned voices stay crisp.',
+    profile: { preset: 'rocky-clone', musical_chords: true, chord_volume: 0.34, metallic: 0.06, radio_filter: 0, reverb: 0.16, pitch_shift: 1.0 },
+  },
+  {
     id: 'tars',
     label: 'TARS (Tactical Intercom)',
     description: 'Deepened tone with subtle unit speaker warmth.',
@@ -92,7 +98,7 @@ const FALLBACK_FX_PRESETS: FXPresetInfo[] = [
     id: 'jarvis',
     label: 'J.A.R.V.I.S. (Holographic Sheen)',
     description: 'Polished studio air and architectural room presence.',
-    profile: { preset: 'jarvis', musical_chords: false, chord_volume: 0, metallic: 0, radio_filter: 0.06, reverb: 0.24, pitch_shift: 1.0 },
+    profile: { preset: 'jarvis', musical_chords: false, chord_volume: 0, metallic: 0.05, radio_filter: 0.14, reverb: 0.18, pitch_shift: 1.0 },
   },
   {
     id: 'robot',
@@ -123,10 +129,14 @@ const {
   characters,
   deviceVoices,
   emotions,
+  aiStatus,
   ttsStatus,
+  voiceSamples,
   selectedTargetDeviceId,
   resolveTargetName,
+  refreshAIStatus,
   refreshTTSStatus,
+  refreshVoiceSamples,
   speak,
   selectCharacter,
   createLibraryCharacter,
@@ -141,12 +151,15 @@ const greetOnSwitch = ref(true)
 const editingId = ref<string | null>(null)
 const isCreatingNew = ref(false)
 const dirty = ref(false)
+const lastHydratedSignature = ref('')
 const saving = ref(false)
 const activatingId = ref('')
 const previewingId = ref('')
 const auditingDevice = ref(false)
 const previewingLocal = ref(false)
 const previewError = ref('')
+const refreshingAI = ref(false)
+const migratingAllToDefaultAI = ref(false)
 const refreshingTTS = ref(false)
 const uploadingSample = ref(false)
 const deletingSample = ref(false)
@@ -176,10 +189,12 @@ const form = reactive({
   name: '',
   persona: '',
   system_prompt: '',
+  model_provider: 'default',
   model: 'local-mock',
   temperature: 0.7,
   default_expression: 'idle',
   greeting: '',
+  demo: '',
   tool_style: '',
   voice_enabled: true,
   voice_engine: 'tts' as 'tts' | 'kokoro' | 'device',
@@ -200,12 +215,40 @@ const form = reactive({
   emotion_enabled: true,
   emotion_expressiveness: 0.55,
   emotion_neutral_to_default: true,
-  emotion_modulate_voice: true,
   emotion_remap: {} as Record<string, string>,
 })
 
 const newRemapFrom = ref('love')
 const newRemapTo = ref('playful')
+
+const geminiStatus = computed(() => aiStatus.value?.providers?.gemini ?? null)
+const defaultAIProvider = computed(() => aiStatus.value?.default_provider || 'mock')
+const defaultAIModel = computed(() => aiStatus.value?.default_model || 'local-mock')
+const effectiveFormProvider = computed(() => {
+  const raw = (form.model_provider || '').trim().toLowerCase()
+  if (!raw || raw === 'default') return defaultAIProvider.value
+  return raw
+})
+const suggestedModels = computed(() => {
+  const providerKey = effectiveFormProvider.value
+  const list = aiStatus.value?.providers?.[providerKey]?.models ?? []
+  if (list.length > 0) return list
+  if (providerKey === 'gemini') {
+    return [
+      { id: 'gemini-3.5-flash-lite', display_name: 'Gemini 3.5 Flash-Lite', provider: 'gemini' },
+      { id: 'gemini-3.5-flash', display_name: 'Gemini 3.5 Flash', provider: 'gemini' },
+      { id: 'gemini-flash-lite-latest', display_name: 'Gemini Flash-Lite (Latest)', provider: 'gemini' },
+      { id: 'gemini-flash-latest', display_name: 'Gemini Flash (Latest)', provider: 'gemini' },
+      { id: 'gemini-pro-latest', display_name: 'Gemini Pro (Latest)', provider: 'gemini' },
+    ]
+  }
+  return [{ id: 'local-mock', display_name: 'Local Mock', provider: 'mock' }]
+})
+const charactersOnLegacyMock = computed(() =>
+  defaultAIProvider.value === 'gemini'
+    ? characters.value.filter((c) => (c.model_provider || '').toLowerCase() === 'mock')
+    : [],
+)
 
 const fxPresets = computed<FXPresetInfo[]>(() =>
   ttsStatus.value?.fx_presets?.length ? ttsStatus.value.fx_presets : FALLBACK_FX_PRESETS,
@@ -217,17 +260,41 @@ const neuralVoices = computed(() => {
   }
   return ttsStatus.value?.voices ?? []
 })
-const voiceSamples = computed<VoiceSampleInfo[]>(() => ttsStatus.value?.voice_samples ?? [])
 const isMLXAudio = computed(() => (ttsStatus.value?.provider || '').toLowerCase().includes('mlx'))
 const kokoroStatus = computed(() => ttsStatus.value?.kokoro ?? null)
+const ttsBusyMessage = computed(() => {
+  if (uploadingSample.value) return 'Uploading & preparing reference voice clip...'
+  if (previewingLocal.value || auditingDevice.value) {
+    if (form.voice_engine === 'tts' && form.voice_ref_audio) {
+      return ttsStatus.value?.activity || 'Cloning voice & synthesizing audio on Apple Silicon...'
+    }
+    return ttsStatus.value?.activity || 'Synthesizing neural audio...'
+  }
+  if (ttsStatus.value?.busy && ttsStatus.value.activity) return ttsStatus.value.activity
+  if (ttsStatus.value?.managed_running && !ttsStatus.value?.available) {
+    return 'Starting local mlx-audio server — voice cloning will be ready in a few seconds...'
+  }
+  return ''
+})
+const voiceCloneBlockedReason = computed(() => {
+  if (!ttsStatus.value) return 'Checking local MLX-Audio voice engine status...'
+  if (!ttsStatus.value.enabled) return 'Local neural TTS is disabled in .env (TTS_ENABLED=false).'
+  if (!ttsStatus.value.supports_cloning) {
+    return `Current TTS provider (${ttsStatus.value.provider}) does not support zero-shot voice cloning.`
+  }
+  if (!ttsStatus.value.available) {
+    if (ttsStatus.value.managed_running) {
+      return 'MLX-Audio is still starting up in the Brain. Voice cloning will become available automatically.'
+    }
+    return ttsStatus.value.error || 'MLX-Audio server is offline. Run `make install-tts` and restart the Brain.'
+  }
+  return ''
+})
 const canPreviewNeural = computed(() => {
   if (form.voice_engine === 'tts') return Boolean(ttsStatus.value?.available)
   if (form.voice_engine === 'kokoro') return Boolean(kokoroStatus.value?.available)
   return false
 })
-const selectedVoiceSample = computed(() =>
-  voiceSamples.value.find((s) => s.name === form.voice_ref_audio) ?? null,
-)
 
 const filteredCharacters = computed(() => {
   const q = searchQuery.value.trim().toLowerCase()
@@ -318,6 +385,8 @@ function stopLocalPreviewAudio() {
 }
 
 onMounted(() => {
+  void refreshVoiceSamples()
+  void refreshAIStatus()
   void refreshTTSStatus()
   if (hasBrowserSpeech) {
     loadBrowserVoices()
@@ -332,14 +401,41 @@ onUnmounted(() => {
   }
 })
 
+function characterFormSignature(c: CharacterConfig): string {
+  return JSON.stringify({
+    id: c.id || '',
+    slug: c.slug || '',
+    name: c.name || '',
+    persona: c.persona || '',
+    system_prompt: c.system_prompt || '',
+    model_provider: c.model_provider || '',
+    model: c.model || '',
+    temperature: c.temperature ?? 0.7,
+    default_expression: c.default_expression || '',
+    prompts: c.prompts || {},
+    voice: c.voice || null,
+    emotion: c.emotion || null,
+  })
+}
+
+function resolveEditableProvider(raw?: string): string {
+  const cleaned = (raw || '').trim().toLowerCase()
+  if (!cleaned || cleaned === 'default') {
+    return defaultAIProvider.value === 'gemini' ? 'gemini' : 'mock'
+  }
+  return cleaned === 'gemini' ? 'gemini' : 'mock'
+}
+
 function hydrateForm(c: CharacterConfig) {
   form.name = c.name
   form.persona = c.persona
   form.system_prompt = c.system_prompt
-  form.model = c.model || 'local-mock'
+  form.model_provider = resolveEditableProvider(c.model_provider)
+  form.model = c.model || defaultAIModel.value || 'local-mock'
   form.temperature = c.temperature ?? 0.7
   form.default_expression = c.default_expression || c.expression || 'idle'
   form.greeting = c.prompts?.greeting ?? ''
+  form.demo = c.prompts?.demo ?? ''
   form.tool_style = c.prompts?.tool_style ?? ''
   form.voice_enabled = c.voice?.enabled ?? true
   form.voice_engine =
@@ -365,16 +461,16 @@ function hydrateForm(c: CharacterConfig) {
   form.emotion_enabled = em?.enabled ?? true
   form.emotion_expressiveness = em?.expressiveness ?? 0.55
   form.emotion_neutral_to_default = em?.neutral_to_default ?? true
-  form.emotion_modulate_voice = em?.modulate_voice ?? true
   form.emotion_remap = em?.remap ? { ...em.remap } : {}
 
   auditionText.value = c.prompts?.greeting || `Hello! This is ${c.name}.`
   previewError.value = ''
   dirty.value = false
+  lastHydratedSignature.value = characterFormSignature(c)
 }
 
 watch(
-  [characters, character],
+  [characters, character, defaultAIProvider],
   () => {
     if (isCreatingNew.value) return
     if (!editingId.value) {
@@ -393,8 +489,13 @@ watch(
       hydrateForm(fallback)
       return
     }
-    if (!dirty.value) {
+    // Only re-hydrate when the character's editable fields actually changed (never on routine
+    // device heartbeats or facial expression ticks, which would disrupt open dropdown menus).
+    const nextSig = characterFormSignature(current)
+    if (!dirty.value && nextSig !== lastHydratedSignature.value) {
       hydrateForm(current)
+    } else if (!dirty.value && (!current.model_provider || current.model_provider === 'default')) {
+      form.model_provider = resolveEditableProvider(current.model_provider)
     }
   },
   { immediate: true },
@@ -412,13 +513,16 @@ function startEdit(item: CharacterConfig, scroll = true) {
 function startCreateNew() {
   isCreatingNew.value = true
   editingId.value = null
+  lastHydratedSignature.value = ''
   form.name = ''
   form.persona = ''
   form.system_prompt = ''
-  form.model = character.value.model || 'local-mock'
+  form.model_provider = resolveEditableProvider('default')
+  form.model = defaultAIModel.value || character.value.model || 'local-mock'
   form.temperature = 0.7
   form.default_expression = 'idle'
   form.greeting = ''
+  form.demo = ''
   form.tool_style = 'Summarize tool results concisely before proposing next steps.'
   form.voice_enabled = true
   form.voice_engine = ttsStatus.value?.available
@@ -443,7 +547,6 @@ function startCreateNew() {
   form.emotion_enabled = true
   form.emotion_expressiveness = 0.55
   form.emotion_neutral_to_default = true
-  form.emotion_modulate_voice = true
   form.emotion_remap = {}
   auditionText.value = 'Systems online. Ready to assist.'
   previewError.value = ''
@@ -491,7 +594,6 @@ function applyEmotionPreset(preset: EmotionPreset) {
   form.emotion_enabled = preset.config.enabled
   form.emotion_expressiveness = preset.config.expressiveness
   form.emotion_neutral_to_default = preset.config.neutral_to_default
-  form.emotion_modulate_voice = preset.config.modulate_voice
   form.emotion_remap = preset.config.remap ? { ...preset.config.remap } : {}
   dirty.value = true
 }
@@ -516,7 +618,7 @@ function buildEmotionPayload(): EmotionConfig {
     enabled: form.emotion_enabled,
     expressiveness: Number(form.emotion_expressiveness),
     neutral_to_default: form.emotion_neutral_to_default,
-    modulate_voice: form.emotion_modulate_voice,
+    modulate_voice: false,
     remap: { ...form.emotion_remap },
   }
 }
@@ -553,13 +655,15 @@ function buildCharacterPayload(activate = false): Partial<CharacterConfig> {
     name: form.name.trim(),
     persona: form.persona.trim(),
     system_prompt: form.system_prompt.trim(),
-    model: form.model.trim() || 'local-mock',
+    model_provider: resolveEditableProvider(form.model_provider),
+    model: form.model.trim() || defaultAIModel.value || 'local-mock',
     temperature: Number(form.temperature),
     default_expression: form.default_expression || 'idle',
     voice: buildVoicePayload(),
     emotion: buildEmotionPayload(),
     prompts: {
       greeting: form.greeting.trim(),
+      demo: form.demo.trim(),
       tool_style: form.tool_style.trim(),
     },
     ...(activate ? { is_active: true } : {}),
@@ -660,13 +764,70 @@ async function handleDeleteDialogClose() {
   }
 }
 
+async function handleRefreshAI() {
+  refreshingAI.value = true
+  try {
+    await refreshAIStatus()
+  } finally {
+    refreshingAI.value = false
+  }
+}
+
+function handleProviderChange() {
+  const provider = effectiveFormProvider.value
+  if (provider === 'gemini' && (!form.model.trim() || form.model.trim() === 'local-mock')) {
+    form.model = geminiStatus.value?.model || 'gemini-3.5-flash-lite'
+  } else if (provider === 'mock') {
+    form.model = 'local-mock'
+  }
+  dirty.value = true
+}
+
+async function switchAllLegacyMockToDefault() {
+  if (migratingAllToDefaultAI.value) return
+  migratingAllToDefaultAI.value = true
+  try {
+    const targetModel = geminiStatus.value?.model || defaultAIModel.value || 'gemini-3.5-flash-lite'
+    for (const c of charactersOnLegacyMock.value) {
+      const id = c.id || c.slug
+      if (!id) continue
+      await updateLibraryCharacter(id, {
+        model_provider: 'default',
+        model: !c.model || c.model === 'local-mock' ? targetModel : c.model,
+      })
+    }
+  } finally {
+    migratingAllToDefaultAI.value = false
+  }
+}
+
+function resolvedProviderFor(item: CharacterConfig): string {
+  const raw = (item.model_provider || '').trim().toLowerCase()
+  if (!raw || raw === 'default') return defaultAIProvider.value
+  return raw
+}
+
+function aiProviderBadgeLabel(item: CharacterConfig): string {
+  const provider = resolvedProviderFor(item)
+  if (provider === 'gemini') {
+    const model = item.model && item.model !== 'local-mock' ? item.model : geminiStatus.value?.model || 'gemini-3.5-flash-lite'
+    return `Gemini · ${model}`
+  }
+  return 'Mock AI'
+}
+
 async function handleRefreshTTS() {
   refreshingTTS.value = true
   try {
-    await refreshTTSStatus()
+    await Promise.all([refreshVoiceSamples(), refreshTTSStatus()])
   } finally {
     refreshingTTS.value = false
   }
+}
+
+function selectVoiceSample(sampleName: string) {
+  form.voice_ref_audio = sampleName
+  dirty.value = true
 }
 
 function triggerSampleUpload() {
@@ -683,7 +844,7 @@ async function handleSampleFileChange(event: Event) {
   sampleError.value = ''
   try {
     const saved = await uploadVoiceSample(file)
-    await refreshTTSStatus()
+    await Promise.all([refreshVoiceSamples(), refreshTTSStatus()])
     form.voice_engine = 'tts'
     form.voice_ref_audio = saved.name
     dirty.value = true
@@ -695,9 +856,7 @@ async function handleSampleFileChange(event: Event) {
   }
 }
 
-function playSelectedVoiceSample() {
-  const sample = selectedVoiceSample.value
-  if (!sample) return
+function playVoiceSampleItem(sample: VoiceSampleInfo) {
   stopLocalPreviewAudio()
   const audio = new Audio(apiUrl(sample.url))
   localPreviewAudio = audio
@@ -706,16 +865,18 @@ function playSelectedVoiceSample() {
   void audio.play()
 }
 
-async function removeSelectedVoiceSample() {
-  const name = form.voice_ref_audio.trim()
-  if (!name || deletingSample.value) return
+async function removeVoiceSampleItem(name: string) {
+  const cleanName = name.trim()
+  if (!cleanName || deletingSample.value) return
   deletingSample.value = true
   sampleError.value = ''
   try {
-    await deleteVoiceSample(name)
-    form.voice_ref_audio = ''
-    dirty.value = true
-    await refreshTTSStatus()
+    await deleteVoiceSample(cleanName)
+    if (form.voice_ref_audio.trim() === cleanName) {
+      form.voice_ref_audio = ''
+      dirty.value = true
+    }
+    await Promise.all([refreshVoiceSamples(), refreshTTSStatus()])
   } catch (err) {
     sampleError.value = err instanceof Error ? err.message : 'Failed deleting voice sample.'
   } finally {
@@ -854,6 +1015,76 @@ function emotionSummaryLabel(em?: EmotionConfig): string {
 
   <div class="page-body">
     <div class="container-xl">
+      <!-- AI Provider Status Strip (Gemini / Mock) -->
+      <div class="card mb-3">
+        <div class="card-body py-2 px-3 d-flex flex-wrap align-items-center justify-content-between gap-2">
+          <div class="d-flex flex-wrap align-items-center gap-2 small">
+            <span
+              class="badge"
+              :class="
+                geminiStatus?.available
+                  ? 'bg-green-lt text-green'
+                  : geminiStatus?.configured
+                    ? 'bg-red-lt text-red'
+                    : 'bg-secondary-lt text-secondary'
+              "
+            >
+              <span
+                class="status-dot me-1"
+                :class="
+                  geminiStatus?.available
+                    ? 'status-dot-animated bg-green'
+                    : geminiStatus?.configured
+                      ? 'bg-red'
+                      : 'bg-secondary'
+                "
+              />
+              <template v-if="geminiStatus?.available">
+                Gemini Online
+              </template>
+              <template v-else-if="geminiStatus?.configured">
+                Gemini Error
+              </template>
+              <template v-else>
+                Gemini Not Configured
+              </template>
+            </span>
+
+            <span class="badge bg-azure-lt text-azure">
+              Default: {{ defaultAIProvider }} / {{ defaultAIModel }}
+            </span>
+
+            <span v-if="geminiStatus?.available" class="text-secondary">
+              Google AI Studio connected · {{ geminiStatus.models?.length || 0 }} model{{ (geminiStatus.models?.length || 0) === 1 ? '' : 's' }} available.
+            </span>
+            <span v-else class="text-secondary">
+              {{ geminiStatus?.error || 'Set AI_PROVIDER=gemini and AI_API_KEY in .env, then restart the Brain.' }}
+            </span>
+          </div>
+
+          <div class="d-flex align-items-center gap-2">
+            <button
+              v-if="charactersOnLegacyMock.length > 0"
+              type="button"
+              class="btn btn-sm btn-outline-primary"
+              :disabled="migratingAllToDefaultAI"
+              @click="switchAllLegacyMockToDefault"
+            >
+              Switch {{ charactersOnLegacyMock.length }} mock character{{ charactersOnLegacyMock.length === 1 ? '' : 's' }} to Gemini
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1"
+              :disabled="refreshingAI"
+              @click="handleRefreshAI"
+            >
+              <IconRefresh :size="14" />
+              <span>Check AI</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
       <!-- Local Neural TTS Status Strip (MLX-Audio + Kokoro Docker) -->
       <div class="card mb-3">
         <div class="card-body py-2 px-3 d-flex flex-wrap align-items-center justify-content-between gap-2">
@@ -920,6 +1151,15 @@ function emotionSummaryLabel(em?: EmotionConfig): string {
             <span>Check TTS</span>
           </button>
         </div>
+        <div v-if="ttsBusyMessage" class="px-3 pb-2">
+          <div class="d-flex align-items-center justify-content-between small text-info mb-1">
+            <span>{{ ttsBusyMessage }}</span>
+            <span v-if="ttsStatus?.active_jobs" class="font-monospace">{{ ttsStatus.active_jobs }} active</span>
+          </div>
+          <div class="progress progress-sm">
+            <div class="progress-bar progress-bar-indeterminate bg-info" role="progressbar" aria-label="Brain TTS processing" />
+          </div>
+        </div>
       </div>
 
       <!-- Filter bar when library grows -->
@@ -977,6 +1217,12 @@ function emotionSummaryLabel(em?: EmotionConfig): string {
               </p>
 
               <div class="d-flex flex-wrap gap-1 mb-2">
+                <span
+                  class="badge text-truncate voice-badge"
+                  :class="resolvedProviderFor(item) === 'gemini' ? 'bg-blue-lt text-blue' : 'bg-secondary-lt text-secondary'"
+                >
+                  {{ aiProviderBadgeLabel(item) }}
+                </span>
                 <span
                   class="badge"
                   :class="voiceEngineBadgeClass(item.voice?.engine)"
@@ -1183,6 +1429,21 @@ function emotionSummaryLabel(em?: EmotionConfig): string {
                   </div>
 
                   <div class="mb-3">
+                    <label class="form-label" for="demo-prompt">Demo script</label>
+                    <textarea
+                      id="demo-prompt"
+                      v-model="form.demo"
+                      name="demo"
+                      class="form-control"
+                      rows="3"
+                      placeholder="Spoken directly when the &quot;play demo&quot; command triggers (no AI call)..."
+                    />
+                    <div class="form-hint">
+                      Used by the instant <code>play_demo</code> voice command without calling the LLM.
+                    </div>
+                  </div>
+
+                  <div class="mb-3">
                     <label class="form-label" for="tool-style-prompt">Tool usage style</label>
                     <input
                       id="tool-style-prompt"
@@ -1195,20 +1456,44 @@ function emotionSummaryLabel(em?: EmotionConfig): string {
                   </div>
 
                   <div class="row g-3">
-                    <div class="col-sm-6">
+                    <div class="col-sm-4">
+                      <label class="form-label" for="character-provider">AI provider</label>
+                      <select
+                        id="character-provider"
+                        v-model="form.model_provider"
+                        name="model_provider"
+                        class="form-select"
+                        @change="handleProviderChange"
+                      >
+                        <option value="gemini">
+                          Gemini (Google AI Studio){{ defaultAIProvider === 'gemini' ? ' · Default' : '' }}
+                        </option>
+                        <option value="mock">
+                          Local Mock{{ defaultAIProvider === 'mock' ? ' · Default' : '' }}
+                        </option>
+                      </select>
+                    </div>
+                    <div class="col-sm-4">
                       <label class="form-label" for="character-model">Model</label>
                       <input
                         id="character-model"
                         v-model="form.model"
                         name="model"
                         type="text"
+                        list="ai-model-suggestions"
                         class="form-control"
+                        :placeholder="effectiveFormProvider === 'gemini' ? 'gemini-3.5-flash-lite' : 'local-mock'"
                         autocorrect="off"
                         autocapitalize="none"
                         spellcheck="false"
                       />
+                      <datalist id="ai-model-suggestions">
+                        <option v-for="m in suggestedModels" :key="m.id" :value="m.id">
+                          {{ m.display_name }}
+                        </option>
+                      </datalist>
                     </div>
-                    <div class="col-sm-6">
+                    <div class="col-sm-4">
                       <label class="form-label d-flex justify-content-between" for="character-temperature">
                         <span>Temperature</span>
                         <span class="font-monospace text-secondary">{{ Number(form.temperature).toFixed(2) }}</span>
@@ -1283,33 +1568,18 @@ function emotionSummaryLabel(em?: EmotionConfig): string {
                           />
                         </div>
 
-                        <div class="row g-2 mb-2">
-                          <div class="col-sm-6">
-                            <label class="form-check form-switch mb-0">
-                              <input
-                                id="emotion-neutral-default"
-                                v-model="form.emotion_neutral_to_default"
-                                name="emotion_neutral_to_default"
-                                class="form-check-input"
-                                type="checkbox"
-                                @change="dirty = true"
-                              />
-                              <span class="form-check-label small">Neutral uses default face</span>
-                            </label>
-                          </div>
-                          <div class="col-sm-6">
-                            <label class="form-check form-switch mb-0">
-                              <input
-                                id="emotion-modulate-voice"
-                                v-model="form.emotion_modulate_voice"
-                                name="emotion_modulate_voice"
-                                class="form-check-input"
-                                type="checkbox"
-                                @change="dirty = true"
-                              />
-                              <span class="form-check-label small">Modulate voice &amp; chords</span>
-                            </label>
-                          </div>
+                        <div class="mb-2">
+                          <label class="form-check form-switch mb-0">
+                            <input
+                              id="emotion-neutral-default"
+                              v-model="form.emotion_neutral_to_default"
+                              name="emotion_neutral_to_default"
+                              class="form-check-input"
+                              type="checkbox"
+                              @change="dirty = true"
+                            />
+                            <span class="form-check-label small">Neutral uses default face (visual on device only)</span>
+                          </label>
                         </div>
 
                         <div class="pt-2 border-top">
@@ -1464,37 +1734,45 @@ function emotionSummaryLabel(em?: EmotionConfig): string {
                             <IconMicrophone :size="15" />
                             <span>Voice Cloning (Reference Audio Clip)</span>
                           </div>
-                          <span
-                            class="badge"
-                            :class="form.voice_ref_audio ? 'bg-indigo-lt text-indigo' : 'bg-secondary-lt text-secondary'"
-                          >
-                            {{ form.voice_ref_audio ? 'Zero-shot active' : 'Using preset voice' }}
-                          </span>
+                          <div class="d-flex flex-wrap align-items-center gap-1">
+                            <span
+                              v-if="ttsBusyMessage"
+                              class="badge bg-azure-lt text-azure"
+                            >
+                              <span class="status-dot status-dot-animated bg-azure me-1" />
+                              Busy
+                            </span>
+                            <span
+                              v-else-if="voiceCloneBlockedReason"
+                              class="badge bg-yellow-lt text-yellow"
+                            >
+                              Unavailable
+                            </span>
+                            <span
+                              v-else-if="ttsStatus?.clone_model_ready"
+                              class="badge bg-green-lt text-green"
+                            >
+                              Model ready
+                            </span>
+                            <span
+                              v-else
+                              class="badge bg-azure-lt text-azure"
+                            >
+                              Downloads on first run
+                            </span>
+                            <span
+                              class="badge"
+                              :class="form.voice_ref_audio ? 'bg-indigo-lt text-indigo' : 'bg-secondary-lt text-secondary'"
+                            >
+                              {{ form.voice_ref_audio ? 'Zero-shot active' : 'Using preset voice' }}
+                            </span>
+                          </div>
                         </div>
 
-                        <div class="row g-2 align-items-end mb-2">
-                          <div class="col">
-                            <label class="form-label small mb-1" for="tts-ref-audio">Reference clip (6–15s clean speech)</label>
-                            <select
-                              id="tts-ref-audio"
-                              v-model="form.voice_ref_audio"
-                              name="ref_audio"
-                              class="form-select form-select-sm"
-                              @change="dirty = true"
-                            >
-                              <option value="">None — use preset neural voice below</option>
-                              <option v-for="sample in voiceSamples" :key="sample.name" :value="sample.name">
-                                {{ sample.name }} ({{ formatBytes(sample.size_bytes) }})
-                              </option>
-                              <option
-                                v-if="form.voice_ref_audio && !voiceSamples.some((s) => s.name === form.voice_ref_audio)"
-                                :value="form.voice_ref_audio"
-                              >
-                                {{ form.voice_ref_audio }} (missing in var/voices)
-                              </option>
-                            </select>
-                          </div>
-                          <div class="col-auto d-flex gap-1">
+                        <!-- Instant 1-click Reference Clip Picker (never disrupted by native select glitches or status polls) -->
+                        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+                          <span class="form-label small mb-0">Reference clip (6–15s clean speech)</span>
+                          <div class="d-flex align-items-center gap-1">
                             <input
                               ref="sampleFileInputRef"
                               type="file"
@@ -1518,25 +1796,108 @@ function emotionSummaryLabel(em?: EmotionConfig): string {
                               <span>Upload clip</span>
                             </button>
                             <button
-                              v-if="selectedVoiceSample"
                               type="button"
                               class="btn btn-sm btn-outline-secondary btn-icon"
-                              title="Play reference clip"
-                              aria-label="Play reference clip"
-                              @click="playSelectedVoiceSample"
+                              title="Reload voice clips from var/voices"
+                              aria-label="Reload voice clips"
+                              @click="void refreshVoiceSamples()"
                             >
-                              <IconPlayerPlay :size="14" />
+                              <IconRefresh :size="14" />
                             </button>
+                          </div>
+                        </div>
+
+                        <div class="list-group list-group-sm mb-2" role="radiogroup" aria-label="Reference audio clip">
+                          <div
+                            class="list-group-item list-group-item-action py-2 px-2 d-flex align-items-center justify-content-between gap-2 cursor-pointer"
+                            :class="{ active: !form.voice_ref_audio }"
+                            role="radio"
+                            :aria-checked="!form.voice_ref_audio"
+                            tabindex="0"
+                            @click="selectVoiceSample('')"
+                            @keydown.enter.prevent="selectVoiceSample('')"
+                            @keydown.space.prevent="selectVoiceSample('')"
+                          >
+                            <div class="d-flex align-items-center gap-2 min-w-0">
+                              <input
+                                type="radio"
+                                name="ref_audio_choice"
+                                class="form-check-input m-0 flex-shrink-0"
+                                :checked="!form.voice_ref_audio"
+                                tabindex="-1"
+                                @change="selectVoiceSample('')"
+                              />
+                              <span class="small text-truncate">None — use preset neural voice below</span>
+                            </div>
+                          </div>
+
+                          <div
+                            v-for="sample in voiceSamples"
+                            :key="sample.name"
+                            class="list-group-item list-group-item-action py-2 px-2 d-flex align-items-center justify-content-between gap-2 cursor-pointer"
+                            :class="{ active: form.voice_ref_audio === sample.name }"
+                            role="radio"
+                            :aria-checked="form.voice_ref_audio === sample.name"
+                            tabindex="0"
+                            @click="selectVoiceSample(sample.name)"
+                            @keydown.enter.prevent="selectVoiceSample(sample.name)"
+                            @keydown.space.prevent="selectVoiceSample(sample.name)"
+                          >
+                            <div class="d-flex align-items-center gap-2 min-w-0">
+                              <input
+                                type="radio"
+                                name="ref_audio_choice"
+                                class="form-check-input m-0 flex-shrink-0"
+                                :checked="form.voice_ref_audio === sample.name"
+                                tabindex="-1"
+                                @change="selectVoiceSample(sample.name)"
+                              />
+                              <span class="small fw-medium text-truncate">{{ sample.name }}</span>
+                              <span
+                                class="small flex-shrink-0"
+                                :class="form.voice_ref_audio === sample.name ? 'opacity-75' : 'text-secondary'"
+                              >
+                                ({{ formatBytes(sample.size_bytes) }})
+                              </span>
+                            </div>
+                            <div class="d-flex align-items-center gap-1 flex-shrink-0" @click.stop>
+                              <button
+                                type="button"
+                                class="btn btn-sm btn-icon"
+                                :class="form.voice_ref_audio === sample.name ? 'btn-light' : 'btn-outline-secondary'"
+                                :title="`Play ${sample.name}`"
+                                :aria-label="`Play ${sample.name}`"
+                                @click="playVoiceSampleItem(sample)"
+                              >
+                                <IconPlayerPlay :size="14" />
+                              </button>
+                              <button
+                                type="button"
+                                class="btn btn-sm btn-icon"
+                                :class="form.voice_ref_audio === sample.name ? 'btn-light text-danger' : 'btn-outline-danger'"
+                                :disabled="deletingSample"
+                                :title="`Delete ${sample.name} from var/voices`"
+                                :aria-label="`Delete ${sample.name}`"
+                                @click="removeVoiceSampleItem(sample.name)"
+                              >
+                                <IconTrash :size="14" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div
+                            v-if="form.voice_ref_audio && !voiceSamples.some((s) => s.name === form.voice_ref_audio)"
+                            class="list-group-item py-2 px-2 d-flex align-items-center justify-content-between gap-2 list-group-item-warning"
+                          >
+                            <span class="small fw-medium text-truncate">
+                              {{ form.voice_ref_audio }} (missing in var/voices)
+                            </span>
                             <button
-                              v-if="selectedVoiceSample"
                               type="button"
-                              class="btn btn-sm btn-outline-danger btn-icon"
-                              :disabled="deletingSample"
-                              title="Delete reference clip from var/voices"
-                              aria-label="Delete reference clip"
-                              @click="removeSelectedVoiceSample"
+                              class="btn btn-sm btn-outline-secondary"
+                              @click="selectVoiceSample('')"
                             >
-                              <IconTrash :size="14" />
+                              Clear
                             </button>
                           </div>
                         </div>
@@ -1545,14 +1906,31 @@ function emotionSummaryLabel(em?: EmotionConfig): string {
                           <label class="form-label small mb-1" for="tts-ref-text">
                             Reference clip transcript <span class="text-secondary">(optional)</span>
                           </label>
-                          <input
+                          <textarea
                             id="tts-ref-text"
                             v-model="form.voice_ref_text"
                             name="ref_text"
-                            type="text"
+                            rows="2"
                             class="form-control form-control-sm"
                             placeholder="Exact words spoken in the reference clip (optional for Chatterbox-Turbo)"
+                            @input="dirty = true"
                           />
+                        </div>
+
+                        <!-- Live Brain Process / Readiness Bar (placed below selector so layout never shifts while picking) -->
+                        <div v-if="ttsBusyMessage" class="mb-2 p-2 rounded border bg-azure-lt">
+                          <div class="small fw-medium text-azure mb-1" role="status">
+                            {{ ttsBusyMessage }}
+                          </div>
+                          <div class="progress progress-sm">
+                            <div class="progress-bar progress-bar-indeterminate bg-azure" role="progressbar" aria-label="Voice cloning activity" />
+                          </div>
+                        </div>
+                        <div v-else-if="voiceCloneBlockedReason" class="small text-warning mb-2 p-2 rounded border bg-yellow-lt" role="status">
+                          {{ voiceCloneBlockedReason }}
+                        </div>
+                        <div v-if="ttsStatus?.last_clone_error" class="small text-danger mb-2 p-2 rounded border bg-red-lt" role="status">
+                          Last voice cloning error: {{ ttsStatus.last_clone_error }}
                         </div>
 
                         <div v-if="sampleError" class="small text-danger mb-1" role="status">

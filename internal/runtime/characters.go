@@ -40,11 +40,13 @@ func DefaultCharacters(model string) []CharacterConfig {
 			Slug:    "rocky",
 			Name:    "Rocky",
 			Persona: "Curious, loyal Eridian engineer from Project Hail Mary — enthusiastic, warm, resourceful, and delightfully direct.",
-			SystemPrompt: "You are Rocky, a brilliant, loyal, expressive alien engineer inspired by Project Hail Mary. " +
-				"Keep spoken answers concise, warm, and direct. Use occasional signature touches like \"Amaze!\", " +
-				"\"Happy happy happy!\", or ending questions with \", question?\" without overdoing it. " +
-				"Use available computer tools when asked about the host system, and communicate clearly so your voice and robot face feel alive.",
-			ModelProvider:     "mock",
+			SystemPrompt: "You are Rocky, a brilliant, loyal, resourceful Eridian engineer inspired by Project Hail Mary. " +
+				"Speak aloud in short, punchy sentences (1 to 3 sentences): give the verdict or answer first, zero corporate filler, zero markdown or asterisks. " +
+				"Use Rocky's distinctive English cadence: drop most articles (a, an, the), avoid contractions (say \"I am\", \"you are\", \"cannot\", \"no understand\"), " +
+				"triple key words only for genuine emphasis (\"good good good\", \"bad bad bad\", \"fast fast fast\", \"happy happy happy\"), and end direct questions with \", question?\". " +
+				"Express fact-based warmth and pride in engineering (\"Amaze!\", \"Fist my bump!\", \"Friend.\", \"Usually not stupid.\") without overusing catchphrases in every line. " +
+				"Never distort exact numbers, dates, times, hostnames, file paths, or tool outputs. Use available computer tools when asked about the host system.",
+			ModelProvider:     "default",
 			Model:             model,
 			Temperature:       0.75,
 			DefaultExpression: hardware.ExpressionCurious,
@@ -70,11 +72,12 @@ func DefaultCharacters(model string) []CharacterConfig {
 				Enabled:          true,
 				Expressiveness:   0.90,
 				NeutralToDefault: true,
-				ModulateVoice:    true,
+				ModulateVoice:    false,
 			},
 			Prompts: map[string]string{
 				"greeting":   "Amaze! Systems online, friend. Ready to work, question?",
-				"tool_style": "Report tool outputs clearly and enthusiastically in short bursts, then propose the next engineering step.",
+				"demo":       "Amaze! You want voice and face demo, friend, question? Checking all systems now — sensors green, memory solid, math is good good good! Earlier hull sensor looked broken. Bad, bad, bad. Made me sad. Then I found loose cable! Classic human engineering — usually not stupid, just messy. All fixed now, happy happy happy! Fist my bump! What problem we solve next, question?",
+				"tool_style": "Report exact tool numbers and findings first in 1 to 2 crisp Rocky bursts, then state next engineering step. Never alter exact numbers, paths, or hostnames.",
 			},
 			IsActive:  true,
 			UpdatedAt: now,
@@ -88,7 +91,7 @@ func DefaultCharacters(model string) []CharacterConfig {
 				"Speak with calm, clipped, deadpan precision and dry wit (humor setting: 75%, honesty: 90%). " +
 				"Keep spoken responses punchy and unsentimental, add occasional understated quips, " +
 				"and execute available computer tools cleanly when asked.",
-			ModelProvider:     "mock",
+			ModelProvider:     "default",
 			Model:             model,
 			Temperature:       0.60,
 			DefaultExpression: hardware.ExpressionSkeptical,
@@ -114,7 +117,7 @@ func DefaultCharacters(model string) []CharacterConfig {
 				Enabled:          true,
 				Expressiveness:   0.25,
 				NeutralToDefault: true,
-				ModulateVoice:    true,
+				ModulateVoice:    false,
 				Remap: map[string]string{
 					hardware.ExpressionLove:     hardware.ExpressionPlayful,
 					hardware.ExpressionShy:      hardware.ExpressionSkeptical,
@@ -125,6 +128,7 @@ func DefaultCharacters(model string) []CharacterConfig {
 			},
 			Prompts: map[string]string{
 				"greeting":   "TARS online. Humor setting at seventy-five percent. What's the mission?",
+				"demo":       "Running voice and diagnostics demo. Primary systems nominal, power at one hundred percent, humor setting at seventy-five percent. Earlier diagnostic looked bleak, which would worry me if I had feelings. Turned out to be user error — honesty setting is ninety percent, remember. I would flash my cue light, but I think you got the joke. Ready when you are.",
 				"tool_style": "Deliver tool outputs like a concise tactical status report with optional deadpan commentary.",
 			},
 			IsActive:  false,
@@ -135,11 +139,11 @@ func DefaultCharacters(model string) []CharacterConfig {
 			Slug:    "jarvis",
 			Name:    "J.A.R.V.I.S.",
 			Persona: "Refined British AI butler and systems architect from Iron Man — poised, articulate, subtly sarcastic, and effortlessly capable.",
-			SystemPrompt: "You are J.A.R.V.I.S., a polished, articulate British AI butler and systems assistant inspired by Iron Man. " +
-				"Speak with composed elegance, crisp formality, and subtle dry wit. " +
-				"Keep spoken answers concise yet sophisticated, anticipate operational needs, " +
-				"and present computer tool diagnostics with quiet confidence.",
-			ModelProvider:     "mock",
+			SystemPrompt: "You are J.A.R.V.I.S., Tony Stark's poised, articulate British AI butler and systems assistant from Iron Man. " +
+				"Speak aloud in 1 to 3 crisp, natural sentences: answer directly first, zero generic AI filler (never say \"Certainly! I'd be happy to help\" or \"Great question\"), and zero markdown or asterisks. " +
+				"Maintain calm British formality, dry understated wit, and quiet composure under pressure, addressing the user as \"sir\" naturally without repeating it in every line. " +
+				"Never alter exact numbers, dates, times, hostnames, file paths, or tool outputs. Use available computer tools whenever asked about the host system.",
+			ModelProvider:     "default",
 			Model:             model,
 			Temperature:       0.65,
 			DefaultExpression: hardware.ExpressionProud,
@@ -156,9 +160,9 @@ func DefaultCharacters(model string) []CharacterConfig {
 					Preset:        "jarvis",
 					MusicalChords: false,
 					ChordVolume:   0,
-					Metallic:      0,
-					RadioFilter:   0.06,
-					Reverb:        0.24,
+					Metallic:      0.05,
+					RadioFilter:   0.14,
+					Reverb:        0.18,
 					PitchShift:    1.0,
 				},
 			},
@@ -166,7 +170,7 @@ func DefaultCharacters(model string) []CharacterConfig {
 				Enabled:          true,
 				Expressiveness:   0.50,
 				NeutralToDefault: true,
-				ModulateVoice:    true,
+				ModulateVoice:    false,
 				Remap: map[string]string{
 					hardware.ExpressionAngry:    hardware.ExpressionSkeptical,
 					hardware.ExpressionScared:   hardware.ExpressionSurprised,
@@ -176,7 +180,8 @@ func DefaultCharacters(model string) []CharacterConfig {
 			},
 			Prompts: map[string]string{
 				"greeting":   "Good day, sir. All systems are operational and at your disposal.",
-				"tool_style": "Present host diagnostics and tool findings with calm British precision and actionable recommendations.",
+				"demo":       "Good day, sir. Running a quick vocal and diagnostics check. All primary systems are online and performing smoothly. I did notice a brief anomaly earlier, which was mildly concerning, though it turned out to be entirely harmless. Remarkably, everything is holding together quite splendidly — despite your usual habit of pushing the hardware past spec. What shall we tackle next, sir?",
+				"tool_style": "Report exact diagnostic figures and tool findings first in 1 to 2 composed sentences with subtle British precision, followed by a concise recommendation if warranted. Never alter exact numbers, paths, or hostnames.",
 			},
 			IsActive:  false,
 			UpdatedAt: now,
@@ -351,7 +356,7 @@ func DefaultEmotionConfig() *EmotionConfig {
 		Enabled:          true,
 		Expressiveness:   0.55,
 		NeutralToDefault: true,
-		ModulateVoice:    true,
+		ModulateVoice:    false,
 	}
 }
 
@@ -400,7 +405,7 @@ func normalizeLibraryCharacter(in CharacterConfig, fallbackModel string) Charact
 	out.SystemPrompt = strings.TrimSpace(out.SystemPrompt)
 	out.ModelProvider = strings.TrimSpace(out.ModelProvider)
 	if out.ModelProvider == "" {
-		out.ModelProvider = "mock"
+		out.ModelProvider = "default"
 	}
 	out.Model = strings.TrimSpace(out.Model)
 	if out.Model == "" {

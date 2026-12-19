@@ -1,6 +1,8 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import ControlView from '../views/ControlView.vue'
 import CharacterView from '../views/CharacterView.vue'
+import CommandsView from '../views/CommandsView.vue'
+import ToolsView from '../views/ToolsView.vue'
 import DevicesView from '../views/DevicesView.vue'
 
 export const router = createRouter({
@@ -17,6 +19,18 @@ export const router = createRouter({
       name: 'character',
       component: CharacterView,
       meta: { title: 'Character Library' },
+    },
+    {
+      path: '/commands',
+      name: 'commands',
+      component: CommandsView,
+      meta: { title: 'Voice Commands' },
+    },
+    {
+      path: '/tools',
+      name: 'tools',
+      component: ToolsView,
+      meta: { title: 'Tools' },
     },
     {
       path: '/devices',

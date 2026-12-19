@@ -17,7 +17,7 @@ import (
 
 const (
 	maxVoiceSampleBytes    = 15 * 1024 * 1024 // 15 MiB max reference clip
-	fastRefClipMaxSeconds  = "12"             // Chatterbox-Turbo uses 10s decoder + up to 15s speaker conditioning
+	fastRefClipMaxSeconds  = "6.5"            // Safely above Chatterbox-Turbo's >5s minimum while cutting conditioning overhead ~25%
 	fastRefClipSampleRate  = "24000"          // Native S3Gen sample rate (avoids resampling every request)
 	fastRefClipCacheSubdir = ".cache"
 )
@@ -175,9 +175,11 @@ func (s *Service) SaveVoiceSample(rawName string, r io.Reader) (VoiceSampleInfo,
 		return VoiceSampleInfo{}, fmt.Errorf("failed writing voice sample: %w", err)
 	}
 
-	// Pre-build a compact 12s 24kHz mono WAV copy in the background so first cloning is fast.
+	// Pre-build a compact 6.5s 24kHz mono WAV copy in the background so first cloning is fast.
 	if absTarget, absErr := filepath.Abs(targetPath); absErr == nil {
 		go func(p string) {
+			done := s.beginActivity("Preparing reference audio clip (" + cleanName + ")...")
+			defer done()
 			_ = s.PrepareFastRefAudio(p)
 		}(absTarget)
 	}
@@ -240,7 +242,7 @@ func (s *Service) ResolveVoiceSamplePath(rawName string) (string, error) {
 	return absPath, nil
 }
 
-// PrepareFastRefAudio creates and caches a compact 12-second, 24kHz mono PCM16 WAV copy
+// PrepareFastRefAudio creates and caches a compact 6.5-second, 24kHz mono PCM16 WAV copy
 // inside VoicesDir/.cache so zero-shot voice cloning models (like Chatterbox-Turbo) don't
 // decode, loudness-normalize, and resample long stereo 48kHz source clips on every request.
 // Falls back cleanly to absPath if ffmpeg is unavailable or fails.
@@ -256,7 +258,7 @@ func (s *Service) PrepareFastRefAudio(absPath string) string {
 	}
 
 	cacheDir := filepath.Join(filepath.Dir(absPath), fastRefClipCacheSubdir)
-	cachedName := fmt.Sprintf("%s.%d.%d.12s.24k.wav", filepath.Base(absPath), srcInfo.Size(), srcInfo.ModTime().Unix())
+	cachedName := fmt.Sprintf("%s.%d.%d.%ss.24k.wav", filepath.Base(absPath), srcInfo.Size(), srcInfo.ModTime().Unix(), fastRefClipMaxSeconds)
 	cachedPath := filepath.Join(cacheDir, cachedName)
 
 	if info, statErr := os.Stat(cachedPath); statErr == nil && info.Size() > 44 {
@@ -275,7 +277,7 @@ func (s *Service) PrepareFastRefAudio(absPath string) string {
 	}
 
 	// Clean any stale cached variants for the same source file.
-	if stale, globErr := filepath.Glob(filepath.Join(cacheDir, filepath.Base(absPath)+".*.12s.24k.wav")); globErr == nil {
+	if stale, globErr := filepath.Glob(filepath.Join(cacheDir, filepath.Base(absPath)+".*.24k.wav")); globErr == nil {
 		for _, old := range stale {
 			if old != cachedPath {
 				_ = os.Remove(old)
@@ -324,7 +326,7 @@ func (s *Service) DeleteVoiceSample(rawName string) error {
 		return err
 	}
 	cacheDir := filepath.Join(filepath.Dir(absPath), fastRefClipCacheSubdir)
-	if cached, globErr := filepath.Glob(filepath.Join(cacheDir, filepath.Base(absPath)+".*.12s.24k.wav")); globErr == nil {
+	if cached, globErr := filepath.Glob(filepath.Join(cacheDir, filepath.Base(absPath)+".*.24k.wav")); globErr == nil {
 		for _, f := range cached {
 			_ = os.Remove(f)
 		}

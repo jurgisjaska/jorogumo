@@ -84,6 +84,9 @@ func (s *Service) Transcribe(ctx context.Context, req TranscribeRequest) (Transc
 		return TranscribeResult{}, err
 	}
 
+	doneJob := s.beginActivity("Transcribing speech via Whisper...")
+	defer doneJob()
+
 	start := time.Now()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.BaseURL+"/audio/transcriptions", &body)
 	if err != nil {

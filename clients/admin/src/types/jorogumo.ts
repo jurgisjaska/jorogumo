@@ -62,10 +62,14 @@ export interface TTSBackendStatus {
 export interface TTSStatus {
   enabled: boolean
   available: boolean
+  busy?: boolean
+  activity?: string
+  active_jobs?: number
   provider: string
   base_url: string
   model: string
   clone_model?: string
+  clone_model_ready?: boolean
   voices_dir?: string
   supports_cloning?: boolean
   managed?: boolean
@@ -76,6 +80,30 @@ export interface TTSStatus {
   kokoro?: TTSBackendStatus
   fx_presets: FXPresetInfo[]
   error?: string
+  last_clone_error?: string
+}
+
+export interface AIModelInfo {
+  id: string
+  display_name: string
+  description?: string
+  provider: string
+}
+
+export interface AIProviderStatus {
+  name: string
+  configured: boolean
+  available: boolean
+  model?: string
+  base_url?: string
+  models?: AIModelInfo[]
+  error?: string
+}
+
+export interface AIStatus {
+  default_provider: string
+  default_model: string
+  providers: Record<string, AIProviderStatus>
 }
 
 export interface EmotionConfig {
@@ -155,6 +183,7 @@ export interface SpeechUtterance {
 }
 
 export interface SpeechState {
+  initial_id?: number
   latest_id: number
   stop_seq: number
   utterances: SpeechUtterance[]
@@ -189,6 +218,87 @@ export interface ChatResponse {
   provider: string
   model: string
   latency_ms: number
+}
+
+export interface ToolParameter {
+  name: string
+  type: 'string' | 'number' | 'boolean' | string
+  description?: string
+  required: boolean
+  default_value?: string
+}
+
+export interface ToolHeader {
+  name: string
+  value: string
+}
+
+export interface ToolConfig {
+  id: string
+  name: string
+  display_name: string
+  description: string
+  category: string
+  kind: 'builtin' | 'http' | 'command' | string
+  is_builtin: boolean
+  is_enabled: boolean
+  http_method?: string
+  http_url?: string
+  http_body_template?: string
+  command_template?: string
+  timeout_seconds: number
+  parameters?: ToolParameter[]
+  headers?: ToolHeader[]
+  call_count: number
+  last_called_at?: string
+  last_error?: string
+  updated_at?: string
+}
+
+export interface ToolTestResult {
+  tool_name: string
+  success: boolean
+  output?: string
+  error?: string
+  latency_ms: number
+}
+
+export interface CommandPhrase {
+  phrase: string
+  match_mode: 'exact' | 'prefix' | 'contains' | string
+}
+
+export interface CommandConfig {
+  id: string
+  name: string
+  display_name: string
+  description: string
+  action_type:
+    | 'stop_conversation'
+    | 'play_demo'
+    | 'switch_character'
+    | 'speak'
+    | 'set_expression'
+    | 'run_tool'
+    | string
+  is_builtin: boolean
+  is_enabled: boolean
+  reply_template?: string
+  target_expression?: string
+  target_tool_name?: string
+  phrases: CommandPhrase[]
+  match_count: number
+  last_matched_at?: string
+  updated_at?: string
+}
+
+export interface CommandMatchResult {
+  matched: boolean
+  normalized_input: string
+  command?: CommandConfig
+  matched_phrase?: string
+  match_mode?: string
+  argument?: string
 }
 
 export interface ApiEnvelope<T> {

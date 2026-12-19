@@ -3,12 +3,21 @@ package com.jurgisjaska.jorogumo.speech
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
+import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.util.Log
 import android.webkit.JavascriptInterface
 import androidx.core.content.ContextCompat
@@ -20,6 +29,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import org.vosk.LibVosk
 import org.vosk.LogLevel
@@ -29,12 +40,13 @@ import org.vosk.Recognizer
 private const val LISTENER_TAG = "DeviceListener"
 private const val SAMPLE_RATE = 16000
 private const val READ_CHUNK_SHORTS = 2048 // 128ms per chunk at 16 kHz
-private const val ACTIVE_SILENCE_COMMIT_MS = 1150L
-private const val ACTIVE_NO_SPEECH_TIMEOUT_MS = 7000L
+private const val ACTIVE_SILENCE_COMMIT_MS = 1300L
+private const val ACTIVE_NO_SPEECH_TIMEOUT_MS = 7500L
+private const val ON_DEVICE_WATCHDOG_MS = 12000L
 private const val MAX_ACTIVE_AUDIO_BYTES = SAMPLE_RATE * 2 * 20 // 20 seconds max
 private const val MIN_STT_AUDIO_BYTES = SAMPLE_RATE * 2 / 4 // 250ms minimum audio
-private const val PRE_SPEECH_RING_CHUNKS = 3 // ~384ms pre-speech audio context
-private const val SPEECH_RMS_THRESHOLD = 450.0
+private const val PRE_SPEECH_RING_CHUNKS = 12 // ~1.5s pre-speech context so soft starts never clip
+private const val SPEECH_RMS_THRESHOLD = 220.0
 private const val BRAIN_STT_CONNECT_TIMEOUT_MS = 2000
 private const val BRAIN_STT_READ_TIMEOUT_MS = 20000
 
@@ -134,6 +146,34 @@ internal object ListenerHelpers {
   }
 
   /**
+   * Builds biasing phrases for Android 13+ on-device SpeechRecognizer so character names
+   * and voice commands are recognized accurately.
+   */
+  fun buildBiasingStrings(activeCharacterName: String?): ArrayList<String> {
+    val phrases = LinkedHashSet<String>()
+    val cleanName = activeCharacterName?.trim().orEmpty()
+    if (cleanName.isNotEmpty()) {
+      phrases.add(cleanName)
+    }
+    phrases.addAll(
+      listOf(
+        "Rocky",
+        "TARS",
+        "J.A.R.V.I.S.",
+        "Jarvis",
+        "Jorogumo",
+        "change to",
+        "switch to",
+        "talk demo",
+        "stop",
+        "stop listening",
+        "end conversation",
+      ),
+    )
+    return ArrayList(phrases)
+  }
+
+  /**
    * Checks whether [transcript] contains any wake alias for [characterName] at word boundaries,
    * and returns any trailing command text spoken after the character's name.
    */
@@ -184,6 +224,46 @@ internal object ListenerHelpers {
     return out
   }
 
+  /**
+   * Peak-normalizes quiet 16-bit little-endian PCM up to ~70% full scale (capped at 6x gain)
+   * so soft desk-distance speech transcribes reliably without amplifying pure silence.
+   */
+  fun normalizePcm16(pcmBytes: ByteArray): ByteArray {
+    val sampleCount = pcmBytes.size / 2
+    if (sampleCount <= 0) return pcmBytes
+
+    var peak = 0
+    for (i in 0 until sampleCount) {
+      val lo = pcmBytes[i * 2].toInt() and 0xFF
+      val hi = pcmBytes[i * 2 + 1].toInt()
+      val sample = (hi shl 8) or lo
+      val mag = abs(sample)
+      if (mag > peak) peak = mag
+    }
+
+    // Ignore near-silence (< ~1% full scale) or already well-leveled audio (>= 55% full scale).
+    if (peak < 350 || peak >= 18000) {
+      return pcmBytes
+    }
+
+    val targetPeak = 23000.0
+    val gain = (targetPeak / peak.toDouble()).coerceIn(1.0, 6.0)
+    if (gain <= 1.05) {
+      return pcmBytes
+    }
+
+    val out = ByteArray(pcmBytes.size)
+    for (i in 0 until sampleCount) {
+      val lo = pcmBytes[i * 2].toInt() and 0xFF
+      val hi = pcmBytes[i * 2 + 1].toInt()
+      val sample = (hi shl 8) or lo
+      val scaled = (sample * gain).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+      out[i * 2] = (scaled and 0xFF).toByte()
+      out[i * 2 + 1] = ((scaled ushr 8) and 0xFF).toByte()
+    }
+    return out
+  }
+
   fun encodePcm16ToWav(pcmBytes: ByteArray, sampleRate: Int = SAMPLE_RATE): ByteArray {
     val dataSize = pcmBytes.size
     val totalSize = 36 + dataSize
@@ -204,6 +284,52 @@ internal object ListenerHelpers {
     buf.putInt(dataSize)
     buf.put(pcmBytes)
     return buf.array()
+  }
+
+  /**
+   * Reports whether [transcript] is a standalone stop/end-conversation phrase (e.g. "stop",
+   * "stop listening", "end conversation", "rocky stop") that can be committed immediately
+   * without waiting for a Brain Whisper STT roundtrip.
+   */
+  fun isStopCommand(transcript: String?, characterName: String? = null): Boolean {
+    var cleaned =
+      transcript
+        ?.lowercase(Locale.ROOT)
+        ?.replace(Regex("[^\\p{L}\\p{N}\\s]+"), " ")
+        ?.replace(Regex("\\s+"), " ")
+        ?.trim()
+        .orEmpty()
+    if (cleaned.isEmpty()) return false
+
+    for (prefix in listOf("please ", "hey ", "ok ", "okay ")) {
+      if (cleaned.startsWith(prefix)) {
+        cleaned = cleaned.removePrefix(prefix).trim()
+      }
+    }
+
+    val stopPhrases =
+      setOf(
+        "stop",
+        "stop listening",
+        "stop talking",
+        "stop speaking",
+        "stop conversation",
+        "stop the conversation",
+        "end conversation",
+        "end the conversation",
+        "cancel",
+      )
+    if (cleaned in stopPhrases) return true
+
+    for (alias in wakeAliases(characterName)) {
+      if (cleaned.startsWith("$alias ") && cleaned.removePrefix("$alias ").trim() in stopPhrases) {
+        return true
+      }
+      if (cleaned.endsWith(" $alias") && cleaned.removeSuffix(" $alias").trim() in stopPhrases) {
+        return true
+      }
+    }
+    return false
   }
 
   /**
@@ -231,8 +357,11 @@ private enum class ListenMode {
 }
 
 /**
- * Silent, continuous on-device wake-word and speech recognizer powered by Vosk + AudioRecord.
- * Never triggers Android's system SpeechRecognizer start/stop chimes.
+ * Hybrid speech listener for the Android face kiosk:
+ * - Continuous, silent on-device wake-word standby via Vosk + AudioRecord (zero chimes).
+ * - High-accuracy on-device speech-to-text via Android 12+ On-Device SpeechRecognizer
+ *   (Google Tensor / Pixel USM on-device ASR with punctuation & character-name biasing).
+ * - Automatic fallback to AudioRecord + Brain Whisper STT on devices without on-device ASR.
  */
 class DeviceListener(
   context: Context,
@@ -259,6 +388,12 @@ class DeviceListener(
   @Volatile private var forceCommitActive = false
   @Volatile private var pendingManualStart = false
 
+  @Volatile private var onDeviceSttUnavailable = false
+  @Volatile private var onDeviceActive = false
+  private var onDeviceRecognizer: SpeechRecognizer? = null
+  private var onDeviceSessionId = 0L
+  private var onDeviceWatchdog: Runnable? = null
+
   private val loopRunning = AtomicBoolean(false)
   private var workerThread: Thread? = null
 
@@ -270,10 +405,24 @@ class DeviceListener(
     } catch (err: Throwable) {
       Log.w(LISTENER_TAG, "LibVosk.setLogLevel failed", err)
     }
+    val onDeviceAvail = isOnDeviceSttSupported()
+    Log.i(LISTENER_TAG, "Initialized DeviceListener (onDeviceSpeechRecognizer=$onDeviceAvail, sdk=${Build.VERSION.SDK_INT})")
     ensureModelLoadedAsync()
   }
 
   fun isAvailable(): Boolean = !shutdown
+
+  private fun isOnDeviceSttSupported(): Boolean {
+    if (onDeviceSttUnavailable || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+      return false
+    }
+    return try {
+      SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)
+    } catch (err: Throwable) {
+      Log.w(LISTENER_TAG, "isOnDeviceRecognitionAvailable check failed", err)
+      false
+    }
+  }
 
   fun configureWakeWord(enabled: Boolean, name: String?, lang: String?) {
     val cleanName = name?.trim().orEmpty()
@@ -321,6 +470,7 @@ class DeviceListener(
         mainHandler.post { requestAudioPermission() }
         return
       }
+      wakePaused = false
       forceCommitActive = false
       desiredMode = ListenMode.ACTIVE_LISTEN
     }
@@ -328,10 +478,19 @@ class DeviceListener(
   }
 
   fun stop() {
+    val wasOnDevice: Boolean
     synchronized(stateLock) {
       if (shutdown) return
-      if (desiredMode == ListenMode.ACTIVE_LISTEN) {
+      wasOnDevice = onDeviceActive
+      if (desiredMode == ListenMode.ACTIVE_LISTEN && !wasOnDevice) {
         forceCommitActive = true
+      }
+    }
+    if (wasOnDevice) {
+      mainHandler.post {
+        try {
+          onDeviceRecognizer?.stopListening()
+        } catch (_: Throwable) {}
       }
     }
   }
@@ -342,8 +501,11 @@ class DeviceListener(
       if (shutdown) return
       pendingManualStart = false
       forceCommitActive = false
-      wasActive = desiredMode == ListenMode.ACTIVE_LISTEN
+      wasActive = desiredMode == ListenMode.ACTIVE_LISTEN || onDeviceActive
       desiredMode = if (wakeEnabled && !wakePaused) ListenMode.WAKE_STANDBY else ListenMode.IDLE
+    }
+    if (onDeviceActive) {
+      mainHandler.post { teardownOnDeviceRecognizerLocked() }
     }
     if (wasActive) {
       dispatchEvent("end", "")
@@ -366,6 +528,7 @@ class DeviceListener(
         return
       }
       if (manual) {
+        wakePaused = false
         desiredMode = ListenMode.ACTIVE_LISTEN
       } else if (wakeEnabled && !wakePaused && desiredMode == ListenMode.IDLE) {
         desiredMode = ListenMode.WAKE_STANDBY
@@ -381,6 +544,7 @@ class DeviceListener(
       wakeEnabled = false
       desiredMode = ListenMode.IDLE
     }
+    mainHandler.post { teardownOnDeviceRecognizerLocked() }
     workerThread?.interrupt()
     workerThread = null
     try {
@@ -438,6 +602,25 @@ class DeviceListener(
       }
       return
     }
+
+    // Active listening prefers Android 12+ On-Device SpeechRecognizer (Pixel Tensor USM)
+    // once Vosk's AudioRecord loop has released the microphone.
+    if (modeNow == ListenMode.ACTIVE_LISTEN && isOnDeviceSttSupported()) {
+      if (loopRunning.get()) {
+        // runAudioLoop will see ACTIVE_LISTEN + on-device STT, release AudioRecord, and trigger start in finally.
+        return
+      }
+      if (!onDeviceActive) {
+        mainHandler.post { startOnDeviceRecognitionOnMain() }
+      }
+      return
+    }
+
+    if (onDeviceActive) {
+      // Wait for on-device recognizer to tear down before claiming AudioRecord for wake standby.
+      return
+    }
+
     if (model == null) {
       ensureModelLoadedAsync()
       return
@@ -449,9 +632,226 @@ class DeviceListener(
     }
   }
 
+  private fun teardownOnDeviceRecognizerLocked() {
+    onDeviceWatchdog?.let { mainHandler.removeCallbacks(it) }
+    onDeviceWatchdog = null
+    val rec = onDeviceRecognizer
+    onDeviceRecognizer = null
+    onDeviceActive = false
+    if (rec != null) {
+      try {
+        rec.cancel()
+      } catch (_: Throwable) {}
+      try {
+        rec.destroy()
+      } catch (_: Throwable) {}
+    }
+  }
+
+  private fun startOnDeviceRecognitionOnMain() {
+    if (shutdown) return
+    if (synchronized(stateLock) { desiredMode != ListenMode.ACTIVE_LISTEN }) {
+      reconcileEngine()
+      return
+    }
+    if (loopRunning.get()) {
+      // Wait briefly for Vosk AudioRecord thread to release mic cleanly.
+      mainHandler.postDelayed({ startOnDeviceRecognitionOnMain() }, 40L)
+      return
+    }
+    if (!isOnDeviceSttSupported()) {
+      reconcileEngine()
+      return
+    }
+
+    teardownOnDeviceRecognizerLocked()
+
+    val sessionId = ++onDeviceSessionId
+    val lang = wakeLang
+    val activeChar = wakeWord
+    var latestPartial = ""
+    var heardSpeech = false
+    var completed = false
+
+    fun finishSession(fallbackToWhisper: Boolean = false) {
+      if (completed || sessionId != onDeviceSessionId) return
+      completed = true
+      teardownOnDeviceRecognizerLocked()
+      synchronized(stateLock) {
+        if (fallbackToWhisper) {
+          onDeviceSttUnavailable = true
+          // Keep desiredMode = ACTIVE_LISTEN so reconcileEngine falls back to AudioRecord + Whisper.
+        } else if (desiredMode == ListenMode.ACTIVE_LISTEN) {
+          desiredMode = if (wakeEnabled && !wakePaused) ListenMode.WAKE_STANDBY else ListenMode.IDLE
+        }
+      }
+      if (!shutdown) {
+        mainHandler.postDelayed({ reconcileEngine() }, 80L)
+      }
+    }
+
+    val recognizer =
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+          SpeechRecognizer.createOnDeviceSpeechRecognizer(appContext)
+        } else {
+          null
+        }
+      } catch (err: Throwable) {
+        Log.w(LISTENER_TAG, "createOnDeviceSpeechRecognizer failed; falling back to Whisper", err)
+        null
+      }
+
+    if (recognizer == null) {
+      finishSession(fallbackToWhisper = true)
+      return
+    }
+
+    onDeviceRecognizer = recognizer
+    onDeviceActive = true
+
+    val watchdog =
+      Runnable {
+        if (completed || sessionId != onDeviceSessionId) return@Runnable
+        Log.d(LISTENER_TAG, "On-device SpeechRecognizer timed out")
+        val partial = latestPartial.trim()
+        finishSession(fallbackToWhisper = false)
+        if (partial.isNotEmpty()) {
+          Log.i(LISTENER_TAG, "On-device STT timeout using partial: '$partial'")
+          dispatchEvent("result", partial)
+        } else {
+          dispatchEvent("error", "speech_timeout")
+        }
+      }
+    onDeviceWatchdog = watchdog
+    mainHandler.postDelayed(watchdog, ON_DEVICE_WATCHDOG_MS)
+
+    recognizer.setRecognitionListener(
+      object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {
+          if (completed || sessionId != onDeviceSessionId) return
+          Log.d(LISTENER_TAG, "On-device SpeechRecognizer ready (lang=$lang)")
+          dispatchEvent("ready", "")
+        }
+
+        override fun onBeginningOfSpeech() {
+          if (completed || sessionId != onDeviceSessionId) return
+          heardSpeech = true
+          // Extend watchdog while user is actively speaking.
+          onDeviceWatchdog?.let {
+            mainHandler.removeCallbacks(it)
+            mainHandler.postDelayed(it, 20000L)
+          }
+          dispatchEvent("speech_start", "")
+        }
+
+        override fun onRmsChanged(rmsdB: Float) = Unit
+
+        override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+        override fun onEndOfSpeech() {
+          if (completed || sessionId != onDeviceSessionId) return
+          // Give the recognizer up to 3s after end-of-speech to finalize results.
+          onDeviceWatchdog?.let {
+            mainHandler.removeCallbacks(it)
+            mainHandler.postDelayed(it, 3500L)
+          }
+        }
+
+        override fun onPartialResults(partialResults: Bundle?) {
+          if (completed || sessionId != onDeviceSessionId) return
+          val partial = ListenerHelpers.firstNonBlank(partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION))
+          if (partial.isNotEmpty() && partial != latestPartial) {
+            latestPartial = partial
+            heardSpeech = true
+            dispatchEvent("partial", partial)
+          }
+        }
+
+        override fun onResults(results: Bundle?) {
+          if (completed || sessionId != onDeviceSessionId) return
+          val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+          val text = ListenerHelpers.firstNonBlank(matches).ifEmpty { latestPartial.trim() }
+          finishSession(fallbackToWhisper = false)
+          if (text.isNotEmpty()) {
+            Log.i(LISTENER_TAG, "On-device SpeechRecognizer result: '$text'")
+            dispatchEvent("result", text)
+          } else {
+            dispatchEvent("error", "no_match")
+          }
+        }
+
+        override fun onError(error: Int) {
+          if (completed || sessionId != onDeviceSessionId) return
+          val partial = latestPartial.trim()
+          Log.w(LISTENER_TAG, "On-device SpeechRecognizer error=$error (heardSpeech=$heardSpeech, partial='$partial')")
+
+          // Permanent unavailability errors -> fall back seamlessly to AudioRecord + Brain Whisper.
+          val shouldFallback =
+            error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+              error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
+              error == SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT ||
+              error == SpeechRecognizer.ERROR_CANNOT_LISTEN_TO_DOWNLOAD_EVENTS ||
+              error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED
+
+          if (shouldFallback) {
+            finishSession(fallbackToWhisper = true)
+            return
+          }
+
+          finishSession(fallbackToWhisper = false)
+
+          if (partial.isNotEmpty() && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
+            Log.i(LISTENER_TAG, "On-device SpeechRecognizer committing partial after error=$error: '$partial'")
+            dispatchEvent("result", partial)
+            return
+          }
+
+          when (error) {
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> dispatchEvent("error", "speech_timeout")
+            SpeechRecognizer.ERROR_NO_MATCH -> dispatchEvent("error", "no_match")
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> dispatchEvent("error", "permission_denied")
+            else -> dispatchEvent("error", "audio")
+          }
+        }
+
+        override fun onEvent(eventType: Int, params: Bundle?) = Unit
+      },
+    )
+
+    val intent =
+      Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 500L)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_LATENCY)
+          putStringArrayListExtra(
+            RecognizerIntent.EXTRA_BIASING_STRINGS,
+            ListenerHelpers.buildBiasingStrings(activeChar),
+          )
+        }
+      }
+
+    try {
+      recognizer.startListening(intent)
+    } catch (err: Throwable) {
+      Log.w(LISTENER_TAG, "On-device SpeechRecognizer.startListening failed; falling back to Whisper", err)
+      finishSession(fallbackToWhisper = true)
+    }
+  }
+
   @SuppressLint("MissingPermission")
   private fun runAudioLoop() {
     var recorder: AudioRecord? = null
+    var noiseSuppressor: NoiseSuppressor? = null
+    var echoCanceler: AcousticEchoCanceler? = null
+    var gainControl: AutomaticGainControl? = null
     var wakeRecognizer: Recognizer? = null
     var activeRecognizer: Recognizer? = null
     var currentWakeGrammarVersion = -1
@@ -476,7 +876,23 @@ class DeviceListener(
       activeRecognizer = null
     }
 
+    fun releaseAudioEffects() {
+      try {
+        noiseSuppressor?.release()
+      } catch (_: Exception) {}
+      noiseSuppressor = null
+      try {
+        echoCanceler?.release()
+      } catch (_: Exception) {}
+      echoCanceler = null
+      try {
+        gainControl?.release()
+      } catch (_: Exception) {}
+      gainControl = null
+    }
+
     fun stopRecorder() {
+      releaseAudioEffects()
       val r = recorder
       recorder = null
       if (r != null) {
@@ -513,6 +929,23 @@ class DeviceListener(
         created.release()
         return null
       }
+      val sessionId = created.audioSessionId
+      try {
+        if (NoiseSuppressor.isAvailable()) {
+          noiseSuppressor = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
+        }
+      } catch (_: Throwable) {}
+      try {
+        if (AcousticEchoCanceler.isAvailable()) {
+          echoCanceler = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
+        }
+      } catch (_: Throwable) {}
+      try {
+        if (AutomaticGainControl.isAvailable()) {
+          gainControl = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
+        }
+      } catch (_: Throwable) {}
+
       created.startRecording()
       recorder = created
       return created
@@ -536,7 +969,7 @@ class DeviceListener(
     }
 
     fun commitActiveUtterance(voskFallback: String) {
-      val pcmBytes = activeAudioPcm.toByteArray()
+      val rawPcmBytes = activeAudioPcm.toByteArray()
       activeAudioPcm.reset()
       preSpeechRing.clear()
       forceCommitActive = false
@@ -545,8 +978,12 @@ class DeviceListener(
       }
       currentMode = ListenMode.IDLE
 
-      if (pcmBytes.size >= MIN_STT_AUDIO_BYTES) {
-        val wavBytes = ListenerHelpers.encodePcm16ToWav(pcmBytes, SAMPLE_RATE)
+      if (ListenerHelpers.isStopCommand(voskFallback, wakeWord)) {
+        Log.i(LISTENER_TAG, "Recognized stop command (vosk): '$voskFallback'")
+        dispatchEvent("result", voskFallback)
+      } else if (rawPcmBytes.size >= MIN_STT_AUDIO_BYTES) {
+        val normalized = ListenerHelpers.normalizePcm16(rawPcmBytes)
+        val wavBytes = ListenerHelpers.encodePcm16ToWav(normalized, SAMPLE_RATE)
         val lang = wakeLang
         transcribeWithBrainAsync(wavBytes, lang, voskFallback)
       } else if (voskFallback.isNotEmpty()) {
@@ -592,6 +1029,13 @@ class DeviceListener(
           break
         }
 
+        // Hand off microphone cleanly to Android On-Device SpeechRecognizer for active speech!
+        if (targetMode == ListenMode.ACTIVE_LISTEN && isOnDeviceSttSupported()) {
+          stopRecorder()
+          currentMode = ListenMode.IDLE
+          break
+        }
+
         if (targetMode != currentMode || (targetMode == ListenMode.WAKE_STANDBY && currentWakeGrammarVersion != wakeGrammarVersion)) {
           if (targetMode == ListenMode.ACTIVE_LISTEN) {
             enterActiveListen(loadedModel)
@@ -631,9 +1075,16 @@ class DeviceListener(
               Log.i(LISTENER_TAG, "Silent wake detected for '$wakeWord' (heard='$heard', final=$isFinal)")
               wr.reset()
               synchronized(stateLock) {
+                wakePaused = false
                 desiredMode = ListenMode.ACTIVE_LISTEN
               }
               dispatchEvent("wake", wakeWord)
+              if (isOnDeviceSttSupported()) {
+                // Release AudioRecord immediately so On-Device SpeechRecognizer gets clean mic access.
+                stopRecorder()
+                currentMode = ListenMode.IDLE
+                break
+              }
               enterActiveListen(loadedModel)
             }
           }
@@ -679,24 +1130,22 @@ class DeviceListener(
           }
 
           val isFinal = ar.acceptWaveForm(pcm, read)
-
-          if (isFinal || forceCommitActive) {
-            val json = if (forceCommitActive) ar.finalResult else ar.result
-            val voskTranscript = ListenerHelpers.extractVoskText(json).ifEmpty { activeLastPartial }
-            if (voskTranscript.isNotEmpty() || activeHeardSpeech) {
-              if (!activeHeardSpeech && preSpeechRing.isNotEmpty()) {
+          if (isFinal) {
+            val seg = ListenerHelpers.extractVoskText(ar.result)
+            if (seg.isNotEmpty()) {
+              activeLastPartial = if (activeLastPartial.isEmpty()) seg else "$activeLastPartial $seg"
+              activeLastSpeechMs = now
+              if (!activeHeardSpeech) {
+                activeHeardSpeech = true
                 for (buffered in preSpeechRing) {
                   if (activeAudioPcm.size() + buffered.size <= MAX_ACTIVE_AUDIO_BYTES) {
                     activeAudioPcm.write(buffered)
                   }
                 }
+                preSpeechRing.clear()
+                dispatchEvent("speech_start", "")
               }
-              commitActiveUtterance(voskTranscript)
-              continue
-            }
-            if (forceCommitActive) {
-              commitActiveUtterance("")
-              continue
+              dispatchEvent("partial", activeLastPartial)
             }
           } else {
             val partial = ListenerHelpers.extractVoskText(ar.partialResult)
@@ -715,6 +1164,12 @@ class DeviceListener(
               activeLastSpeechMs = now
               dispatchEvent("partial", partial)
             }
+          }
+
+          if (forceCommitActive) {
+            val voskTranscript = ListenerHelpers.extractVoskText(ar.finalResult).ifEmpty { activeLastPartial }
+            commitActiveUtterance(voskTranscript)
+            continue
           }
 
           val maxReached = activeAudioPcm.size() >= MAX_ACTIVE_AUDIO_BYTES
@@ -742,9 +1197,10 @@ class DeviceListener(
       stopRecorder()
       releaseRecognizers()
       loopRunning.set(false)
-      val shouldRestart = !shutdown && synchronized(stateLock) { desiredMode != ListenMode.IDLE }
-      if (shouldRestart) {
-        mainHandler.postDelayed({ reconcileEngine() }, 250L)
+      val modeAfter = synchronized(stateLock) { desiredMode }
+      if (!shutdown && modeAfter != ListenMode.IDLE) {
+        val delayMs = if (modeAfter == ListenMode.ACTIVE_LISTEN && isOnDeviceSttSupported()) 20L else 250L
+        mainHandler.postDelayed({ reconcileEngine() }, delayMs)
       }
     }
   }

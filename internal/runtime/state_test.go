@@ -238,4 +238,43 @@ func TestStateSpeechQueueVoiceAndSubscriptions(t *testing.T) {
 	browserSnap := state.SnapshotForDevice("browser-02")
 	require.Len(t, browserSnap.Speech.Utterances, 1)
 	assert.Equal(t, "All devices ready.", browserSnap.Speech.Utterances[0].Text)
+
+	// Hydrating speech history advances InitialID watermark and clears stale audio URLs.
+	restarted := CreateState("local-mock")
+	type persistedSpeech struct {
+		characterID string
+		utterance   SpeechUtterance
+	}
+	var persisted []persistedSpeech
+	restarted.SetSpeechPersistence(func(characterID string, utterance SpeechUtterance) {
+		persisted = append(persisted, persistedSpeech{characterID: characterID, utterance: utterance})
+	})
+	restarted.LoadSpeechHistory([]SpeechUtterance{
+		{
+			ID:         4,
+			Text:       "Old utterance",
+			AudioURL:   "/admin/tts/audio/stale-1",
+			Expression: "happy",
+			Segments:   []SpeechSegment{{Text: "Old utterance", Expression: "happy", AudioURL: "/admin/tts/audio/stale-seg"}},
+		},
+	})
+
+	hydratedSnap := restarted.Snapshot()
+	assert.Equal(t, uint64(4), hydratedSnap.Speech.InitialID)
+	assert.Equal(t, uint64(4), hydratedSnap.Speech.LatestID)
+	require.Len(t, hydratedSnap.Speech.Utterances, 1)
+	assert.Empty(t, hydratedSnap.Speech.Utterances[0].AudioURL)
+	assert.Empty(t, hydratedSnap.Speech.Utterances[0].Segments[0].AudioURL)
+	assert.Empty(t, persisted)
+
+	// New speech increments LatestID beyond InitialID and invokes persistence callback for that utterance.
+	next := restarted.EnqueueSpeech(SpeechUtterance{Text: "Fresh utterance", AudioURL: "/admin/tts/audio/live-1"})
+	assert.Equal(t, uint64(5), next.ID)
+	assert.Equal(t, uint64(4), restarted.Snapshot().Speech.InitialID)
+	assert.Equal(t, uint64(5), restarted.Snapshot().Speech.LatestID)
+	require.Len(t, persisted, 1)
+	assert.Equal(t, StarterRockyID, persisted[0].characterID)
+	assert.Equal(t, uint64(5), persisted[0].utterance.ID)
+	assert.Equal(t, "Fresh utterance", persisted[0].utterance.Text)
+	assert.Empty(t, persisted[0].utterance.AudioURL)
 }
