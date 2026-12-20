@@ -383,6 +383,10 @@
     let serverStartedAt = {{.StartedAt.Format "2006-01-02T15:04:05.999999999Z07:00"}};
     let lastSpokenID = {{.Speech.LatestID}};
     let lastStopSeq = {{.Speech.StopSeq}};
+    let lastInteractionKey = {{.InitialInteractionKey}};
+    let voiceIdReady = {{if .VoiceIDReady}}true{{else}}false{{end}};
+    let pendingDetectedSpeaker = null;
+    let browserSpeakerCapture = null;
     let voiceConfig = {
       enabled: {{if .Character.Voice.Enabled}}true{{else}}false{{end}},
       engine: {{.Character.Voice.Engine}},
@@ -413,12 +417,19 @@
     let activeBrowserRecognition = null;
     let wakeBrowserRecognition = null;
     const IDLE_RETURN_DELAY_MS = 7000;
-    const FOLLOW_UP_LISTEN_DELAY_MS = 380;
+    const FOLLOW_UP_LISTEN_DELAY_MS = 750;
+    const WAKE_RESUME_DELAY_MS = 1100;
+    const AWAITING_SPEECH_GRACE_MS = 1500;
     let wakeResumeTimer = null;
+    let awaitingSpeechTimer = null;
     let followUpListenTimer = null;
     let idleReturnTimer = null;
+    let recentAssistantSpoken = [];
+    let lastSpokenEndedAt = 0;
     let wakeModeEnabled = Boolean(nativeSTT && typeof nativeSTT.configureWakeWord === 'function');
     let lastWakeConfigKey = '';
+    let lastCharacterNamesKey = '';
+    let knownCharacterNames = [{{range $i, $c := .Characters}}{{if $i}}, {{end}}{{$c.Name}}{{end}}];
     let latestPartialTranscript = '';
     let chatInFlight = false;
     let availableVoices = [];
@@ -720,21 +731,21 @@
           : isExcited
             ? [[261.63, 329.63, 392.0], [392.0, 493.88, 587.33], [523.25, 659.25, 783.99]]
             : [[220.0, 329.63, 554.37], [246.94, 369.99, 587.33]];
-        const gainAmt = Math.min(0.35, Math.max(0.05, Number(volume || 0.35) * 0.22));
+        const gainAmt = Math.min(0.45, Math.max(0.12, Number(volume || 0.35) * 0.45));
         chords.forEach((notes, idx) => {
-          const start = now + idx * 0.1;
+          const start = now + 0.04 + idx * 0.15;
           notes.forEach((freq) => {
             const osc = chordAudioCtx.createOscillator();
             const g = chordAudioCtx.createGain();
             osc.type = 'triangle';
             osc.frequency.setValueAtTime(freq, start);
             g.gain.setValueAtTime(0.0001, start);
-            g.gain.linearRampToValueAtTime(gainAmt / notes.length, start + 0.01);
-            g.gain.exponentialRampToValueAtTime(0.0001, start + 0.15);
+            g.gain.linearRampToValueAtTime(gainAmt / notes.length, start + 0.012);
+            g.gain.exponentialRampToValueAtTime(0.0001, start + 0.24);
             osc.connect(g);
             g.connect(chordAudioCtx.destination);
             osc.start(start);
-            osc.stop(start + 0.16);
+            osc.stop(start + 0.25);
           });
         });
       } catch (_) {}
@@ -748,8 +759,8 @@
       if (!normalized) return { matched: false, command: '' };
       const aliases = [normalized];
       if (normalized === 'rocky') aliases.push('rockie', 'roki');
-      if (normalized === 'tars') aliases.push('tarz', 'tarse');
-      if (normalized === 'jarvis') aliases.push('jarves', 'jarvus');
+      if (normalized === 'tars') aliases.push('taurus', 'tarz', 'tares', 'tarse', 'torres', 'taras');
+      if (normalized === 'jarvis') aliases.push('jarves', 'jarvus', 'charvis');
       for (const alias of aliases) {
         const escaped = alias.split(' ').filter(Boolean).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s.,\'-]+');
         const re = new RegExp(`(?:^|[^\\p{L}\\p{N}])(${escaped})(?:$|[^\\p{L}\\p{N}])`, 'iu');
@@ -773,7 +784,7 @@
 
     function startBrowserWakeStandby() {
       if (nativeSTT || !BrowserSpeechRecognition || !wakeModeEnabled) return;
-      if (isSpeaking || isListening || chatInFlight || wakeBrowserRecognition) return;
+      if (isAssistantBusyForWake() || isListening || wakeBrowserRecognition) return;
       try {
         const rec = new BrowserSpeechRecognition();
         rec.lang = (voiceConfig.lang || 'en-US').trim() || 'en-US';
@@ -785,7 +796,7 @@
         let finalCmd = '';
 
         rec.onresult = (ev) => {
-          if (wakeBrowserRecognition !== rec) return;
+          if (wakeBrowserRecognition !== rec || isAssistantBusyForWake()) return;
           let latest = '';
           for (let i = 0; i < ev.results.length; i++) {
             if (ev.results[i] && ev.results[i][0]) {
@@ -808,15 +819,22 @@
         rec.onend = () => {
           if (wakeBrowserRecognition !== rec) return;
           wakeBrowserRecognition = null;
-          if (triggered) {
+          if (triggered && !isAssistantBusyForWake()) {
             if (finalCmd) {
-              void submitMessageToBrain(finalCmd, true);
+              if (isStopConversationCommand(finalCmd)) {
+                endConversationFromVoice(finalCmd);
+              } else if (isLikelySelfEcho(finalCmd)) {
+                pushExpression('idle');
+                syncWakePauseState(false);
+              } else {
+                void submitMessageToBrain(finalCmd, true);
+              }
             } else {
               startListening();
             }
             return;
           }
-          if (wakeModeEnabled && !isSpeaking && !isListening && !chatInFlight) {
+          if (wakeModeEnabled && !isAssistantBusyForWake() && !isListening) {
             wakeResumeTimer = setTimeout(startBrowserWakeStandby, 400);
           }
         };
@@ -838,6 +856,26 @@
       wakeToggle.setAttribute('aria-pressed', wakeModeEnabled ? 'true' : 'false');
       if (wakeModeEnabled) {
         wakeToggle.classList.add('voice-attention');
+      }
+    }
+
+    function syncCharacterNamesToNative(characters) {
+      if (Array.isArray(characters) && characters.length > 0) {
+        const names = characters
+          .map((c) => String(c && c.name ? c.name : '').trim())
+          .filter(Boolean);
+        if (names.length > 0) {
+          knownCharacterNames = names;
+        }
+      }
+      if (!knownCharacterNames.length) return;
+      const key = JSON.stringify(knownCharacterNames);
+      if (key === lastCharacterNamesKey) return;
+      lastCharacterNamesKey = key;
+      if (nativeSTT && typeof nativeSTT.setCharacterNames === 'function') {
+        try {
+          nativeSTT.setCharacterNames(key);
+        } catch (_) {}
       }
     }
 
@@ -946,27 +984,120 @@
       }).catch(() => {});
     }
 
+    function clearAwaitingSpeechTimer() {
+      if (awaitingSpeechTimer) {
+        clearTimeout(awaitingSpeechTimer);
+        awaitingSpeechTimer = null;
+      }
+    }
+
+    function armAwaitingSpeechGrace() {
+      clearAwaitingSpeechTimer();
+      awaitingSpeechTimer = setTimeout(() => {
+        awaitingSpeechTimer = null;
+        if (!isSpeaking && !chatInFlight && !isListening) {
+          syncWakePauseState(false);
+        }
+      }, AWAITING_SPEECH_GRACE_MS);
+    }
+
+    function normalizeEchoText(raw) {
+      return String(raw || '')
+        .replace(/\./g, '')
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    function rememberAssistantSpoken(text) {
+      const norm = normalizeEchoText(text);
+      if (!norm) return;
+      const now = Date.now();
+      recentAssistantSpoken = recentAssistantSpoken
+        .filter((entry) => now - entry.at <= 25000 && entry.norm !== norm)
+        .slice(-3);
+      recentAssistantSpoken.push({
+        norm,
+        tokens: new Set(norm.split(' ').filter(Boolean)),
+        at: now
+      });
+    }
+
+    function isLikelySelfEcho(heard) {
+      const heardNorm = normalizeEchoText(heard);
+      if (!heardNorm) return false;
+      const now = Date.now();
+      const activeSpeech = Boolean(isSpeaking || serverSpeaking || speechQueue.length > 0);
+      const msSinceSpeechEnd = lastSpokenEndedAt > 0 ? (now - lastSpokenEndedAt) : Number.POSITIVE_INFINITY;
+      const nearSpeechEnd = activeSpeech || msSinceSpeechEnd <= 2500;
+      const withinEchoWindow = activeSpeech || msSinceSpeechEnd <= 8000 ||
+        recentAssistantSpoken.some((entry) => now - entry.at <= 18000);
+      if (!withinEchoWindow) return false;
+
+      // Ignore bare character wake-name echo (e.g. "Jarvis" heard from his own intro) without a command.
+      const wakeCheck = matchBrowserWakeWord(heard, activeName);
+      if (wakeCheck.matched && !wakeCheck.command) {
+        return true;
+      }
+
+      const heardTokens = heardNorm.split(' ').filter(Boolean);
+      for (const entry of recentAssistantSpoken) {
+        if (now - entry.at > 25000) continue;
+        if (entry.norm.includes(heardNorm)) {
+          if (nearSpeechEnd && (heardTokens.length >= 2 || heardNorm.length >= 10)) {
+            return true;
+          }
+          if (heardTokens.length >= 3 || heardNorm.length >= 18) {
+            return true;
+          }
+        }
+        if (heardTokens.length >= 3) {
+          let overlap = 0;
+          for (const tok of heardTokens) {
+            if (entry.tokens.has(tok)) overlap++;
+          }
+          const ratio = overlap / heardTokens.length;
+          if ((nearSpeechEnd && ratio >= 0.65) || (heardTokens.length >= 4 && ratio >= 0.70)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    function isAssistantBusyForWake() {
+      return Boolean(
+        isSpeaking ||
+        speechQueue.length > 0 ||
+        chatInFlight ||
+        awaitingSpeechTimer ||
+        followUpListenTimer ||
+        serverSpeaking
+      );
+    }
+
     function syncWakePauseState(immediate) {
       if (wakeResumeTimer) {
         clearTimeout(wakeResumeTimer);
         wakeResumeTimer = null;
       }
-      const shouldPause = Boolean(isSpeaking || chatInFlight || followUpListenTimer);
+      const shouldPause = isAssistantBusyForWake();
       if (nativeSTT && typeof nativeSTT.setWakePaused === 'function') {
         if (shouldPause || immediate) {
           try {
             nativeSTT.setWakePaused(shouldPause);
           } catch (_) {}
         } else {
-          // Wait briefly after speaker playback ends so room echo does not self-trigger the wake word.
+          // Wait after speaker playback ends so hardware audio tail and room echo die down completely.
           wakeResumeTimer = setTimeout(() => {
             wakeResumeTimer = null;
-            if (!isSpeaking && !chatInFlight && !isListening && !followUpListenTimer) {
+            if (!isAssistantBusyForWake() && !isListening) {
               try {
                 nativeSTT.setWakePaused(false);
               } catch (_) {}
             }
-          }, 450);
+          }, WAKE_RESUME_DELAY_MS);
         }
         return;
       }
@@ -976,10 +1107,10 @@
       } else if (wakeModeEnabled && !isListening) {
         wakeResumeTimer = setTimeout(() => {
           wakeResumeTimer = null;
-          if (!isSpeaking && !chatInFlight && !isListening && !followUpListenTimer) {
+          if (!isAssistantBusyForWake() && !isListening) {
             startBrowserWakeStandby();
           }
-        }, 450);
+        }, WAKE_RESUME_DELAY_MS);
       }
     }
 
@@ -996,6 +1127,7 @@
       activeSegmentToken = '';
       activeBrowserUtterance = null;
       isSpeaking = false;
+      lastSpokenEndedAt = Date.now();
 
       if (speechQueue.length > 0) {
         pumpSpeechQueue();
@@ -1018,6 +1150,7 @@
             startListening(true);
           }
         }, FOLLOW_UP_LISTEN_DELAY_MS);
+        syncWakePauseState(true);
         return;
       }
       syncWakePauseState(false);
@@ -1063,6 +1196,7 @@
 
     function stopSpeech(resetFace) {
       clearFollowUpListenTimer();
+      clearAwaitingSpeechTimer();
       speechQueue = [];
       blockedUtterance = null;
       const wasSpeaking = isSpeaking;
@@ -1072,6 +1206,9 @@
       activeSegmentIndex = 0;
       activeSegmentToken = '';
       isSpeaking = false;
+      if (wasSpeaking) {
+        lastSpokenEndedAt = Date.now();
+      }
       cancelEngineSpeech();
       updateVoiceToggleUI();
       syncWakePauseState(false);
@@ -1103,11 +1240,53 @@
       syncWakePauseState(false);
     }
 
+    let ttsPronunciationMap = {
+      jurgis: 'Yur-giss',
+      jurgi: 'Yur-ghi',
+      danutė: 'Dah-noo-teh',
+      danute: 'Dah-noo-teh',
+      ema: 'Emma'
+    };
+
+    function syncHouseholdPronunciations(members) {
+      if (!Array.isArray(members) || members.length === 0) return;
+      const next = {};
+      for (const m of members) {
+        if (!m) continue;
+        const nameKey = String(m.name || '').trim().toLowerCase();
+        const phonetic = String(m.tts_phonetic || '').trim();
+        if (nameKey && phonetic) {
+          next[nameKey] = phonetic;
+          if (nameKey.includes('ė')) {
+            next[nameKey.replace(/ė/g, 'e')] = phonetic;
+          }
+        }
+        if (m.tts_forms && typeof m.tts_forms === 'object') {
+          for (const [form, val] of Object.entries(m.tts_forms)) {
+            const fk = String(form || '').trim().toLowerCase();
+            const fv = String(val || '').trim();
+            if (fk && fv) next[fk] = fv;
+          }
+        }
+      }
+      if (Object.keys(next).length > 0) {
+        ttsPronunciationMap = next;
+      }
+    }
+
+    function applyDeviceTtsPronunciations(text) {
+      return String(text || '').replace(/[\p{L}\p{N}]+/gu, (word) => {
+        const mapped = ttsPronunciationMap[word.toLowerCase()];
+        return mapped || word;
+      });
+    }
+
     function speakSegmentOnDevice(item, seg, index, token, segExpr, effectiveVoice, needsCancelDelay) {
       if (effectiveVoice && effectiveVoice.fx && effectiveVoice.fx.musical_chords) {
         playLocalMusicalChord(seg.text, effectiveVoice.fx.chord_volume);
       }
 
+      const spokenText = applyDeviceTtsPronunciations(seg.text);
       const rate = clampFactor(effectiveVoice.rate, 1.0);
       const pitch = clampFactor(effectiveVoice.pitch, 1.0);
       const lang = (effectiveVoice.lang || 'en-US').trim() || 'en-US';
@@ -1116,9 +1295,9 @@
       if (nativeTTS) {
         try {
           if (typeof nativeTTS.speakWithVoice === 'function') {
-            nativeTTS.speakWithVoice(token, seg.text, rate, pitch, lang, voiceName, Boolean(index === 0 && item.interrupt));
+            nativeTTS.speakWithVoice(token, spokenText, rate, pitch, lang, voiceName, Boolean(index === 0 && item.interrupt));
           } else {
-            nativeTTS.speak(token, seg.text, rate, pitch, lang, Boolean(index === 0 && item.interrupt));
+            nativeTTS.speak(token, spokenText, rate, pitch, lang, Boolean(index === 0 && item.interrupt));
           }
         } catch (_) {
           advanceSegment(token);
@@ -1137,7 +1316,7 @@
         }
         try {
           let started = false;
-          const u = new SpeechSynthesisUtterance(seg.text);
+          const u = new SpeechSynthesisUtterance(spokenText);
           u.rate = rate;
           u.pitch = pitch;
           u.lang = lang;
@@ -1346,6 +1525,10 @@
     }
 
     function speakItem(item, needsCancelDelay) {
+      clearAwaitingSpeechTimer();
+      if (item && item.text) {
+        rememberAssistantSpoken(item.text);
+      }
       if (output && item.text) {
         output.textContent = item.text;
       }
@@ -1437,6 +1620,11 @@
       }
     };
 
+    function interactionKey(item) {
+      if (!item) return '';
+      return `${item.timestamp || ''}|${item.user_input || ''}|${item.response || ''}`;
+    }
+
     function applySnapshot(snap, startedAt) {
       if (!snap || !snap.character) return;
       if (snap.started_at && snap.started_at !== serverStartedAt) {
@@ -1478,13 +1666,48 @@
         };
       }
       syncWakeWordConfig();
+      if (Array.isArray(snap.characters)) {
+        syncCharacterNamesToNative(snap.characters);
+      }
+      if (Array.isArray(snap.household)) {
+        syncHouseholdPronunciations(snap.household);
+      }
+      const nextVoiceIdReady = Boolean(snap.voice_id_ready);
+      if (nextVoiceIdReady !== voiceIdReady) {
+        voiceIdReady = nextVoiceIdReady;
+        if (nativeSTT && typeof nativeSTT.setSpeakerIdEnabled === 'function') {
+          try {
+            nativeSTT.setSpeakerIdEnabled(voiceIdReady);
+          } catch (_) {}
+        }
+      }
 
+      const prevServerSpeaking = serverSpeaking;
       if (lastLocalChangeAt <= startedAt) {
         serverExpression = ch.expression || 'idle';
         serverSpeaking = Boolean(ch.speaking);
       }
+      if (prevServerSpeaking && !serverSpeaking) {
+        lastSpokenEndedAt = Date.now();
+      }
+      if (prevServerSpeaking !== serverSpeaking) {
+        syncWakePauseState(serverSpeaking);
+      }
 
       let latestUtteranceForOtherDevice = false;
+      let updatedOutputFromSpeech = false;
+
+      const interactions = Array.isArray(snap.interactions) ? snap.interactions : [];
+      let latestInteraction = null;
+      let hasNewInteraction = false;
+      if (interactions.length > 0) {
+        latestInteraction = interactions[interactions.length - 1];
+        const nextInteractionKey = interactionKey(latestInteraction);
+        if (nextInteractionKey && nextInteractionKey !== lastInteractionKey) {
+          lastInteractionKey = nextInteractionKey;
+          hasNewInteraction = true;
+        }
+      }
 
       if (snap.speech) {
         const initialID = Number(snap.speech.initial_id || 0);
@@ -1518,7 +1741,24 @@
             if (target && target.toLowerCase() !== 'all' && target !== deviceID) {
               continue;
             }
+            if (u.text) {
+              updatedOutputFromSpeech = true;
+            }
             enqueueSpeechItem(u);
+          }
+        }
+      }
+
+      if (hasNewInteraction && latestInteraction) {
+        const replyText = String(latestInteraction.response || '').trim();
+        if (replyText && replyText !== '(conversation ended)') {
+          rememberAssistantSpoken(replyText);
+        }
+        if (!updatedOutputFromSpeech && output && !isListening) {
+          if (replyText === '(conversation ended)') {
+            output.textContent = 'Conversation ended.';
+          } else if (replyText) {
+            output.textContent = replyText;
           }
         }
       }
@@ -1549,6 +1789,7 @@
     }
 
     function finishListeningState(resetToIdle) {
+      stopBrowserSpeakerCapture(true);
       isListening = false;
       activeBrowserRecognition = null;
       latestPartialTranscript = '';
@@ -1563,6 +1804,7 @@
 
     function cancelListening(resetToIdle) {
       clearFollowUpListenTimer();
+      stopBrowserSpeakerCapture(true);
       if (!isListening && !activeBrowserRecognition) {
         return;
       }
@@ -1607,7 +1849,7 @@
       finishListeningState(true);
     }
 
-    async function submitMessageToBrain(message, fromVoice) {
+    async function submitMessageToBrain(message, fromVoice, detectedSpeaker) {
       const trimmed = String(message || '').trim();
       if (!trimmed) {
         if (!isSpeaking && !isListening) {
@@ -1616,27 +1858,49 @@
         return false;
       }
 
+      const spk = detectedSpeaker || (fromVoice ? pendingDetectedSpeaker : null);
+      pendingDetectedSpeaker = null;
+
       chatInFlight = true;
       syncWakePauseState(true);
       lastLocalChangeAt = Date.now();
       setFaceExpression('thinking', activeName, false);
       if (output) {
-        output.textContent = fromVoice ? `Heard: "${trimmed}"...` : '...';
+        if (fromVoice && spk && spk.name) {
+          output.textContent = `${spk.name}: "${trimmed}"...`;
+        } else {
+          output.textContent = fromVoice ? `Heard: "${trimmed}"...` : '...';
+        }
       }
 
       try {
+        const chatBody = {
+          device_id: deviceID,
+          target_device_id: deviceID,
+          message: trimmed
+        };
+        if (spk && spk.name) {
+          chatBody.speaker_id = spk.id || '';
+          chatBody.speaker_name = spk.name;
+          if (spk.confidence) {
+            chatBody.speaker_confidence = Number(spk.confidence);
+          }
+        }
         const res = await fetch('/admin/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({
-            device_id: deviceID,
-            target_device_id: deviceID,
-            message: trimmed
-          })
+          body: JSON.stringify(chatBody)
         });
 
         if (res.ok) {
           const payload = await res.json();
+          const hasReply = Boolean(payload && payload.data && payload.data.reply);
+          if (hasReply) {
+            rememberAssistantSpoken(payload.data.reply);
+            if (!isSpeaking && voiceConfig.enabled && !voiceMuted) {
+              armAwaitingSpeechGrace();
+            }
+          }
           if (output && payload && payload.data) {
             if (payload.data.reply) {
               output.textContent = payload.data.reply;
@@ -1664,6 +1928,146 @@
           syncWakePauseState(false);
         }
       }
+    }
+
+    function encodeBrowserPcm16Wav(chunks, sourceRate) {
+      let total = 0;
+      for (const c of chunks) total += c.length;
+      if (total < 1600) return null;
+      const merged = new Float32Array(total);
+      let off = 0;
+      for (const c of chunks) {
+        merged.set(c, off);
+        off += c.length;
+      }
+      const targetRate = 16000;
+      const ratio = sourceRate > 0 ? sourceRate / targetRate : 1;
+      const outLen = Math.max(1, Math.round(merged.length / ratio));
+      const resampled = new Float32Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const s = Math.floor(i * ratio);
+        const e = Math.min(merged.length, Math.floor((i + 1) * ratio));
+        if (e <= s) {
+          resampled[i] = merged[Math.min(s, merged.length - 1)] || 0;
+        } else {
+          let sum = 0;
+          for (let j = s; j < e; j++) sum += merged[j];
+          resampled[i] = sum / (e - s);
+        }
+      }
+      const dataSize = resampled.length * 2;
+      const buf = new ArrayBuffer(44 + dataSize);
+      const view = new DataView(buf);
+      const writeStr = (pos, str) => {
+        for (let i = 0; i < str.length; i++) view.setUint8(pos + i, str.charCodeAt(i));
+      };
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + dataSize, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, targetRate, true);
+      view.setUint32(28, targetRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, dataSize, true);
+      let p = 44;
+      for (let i = 0; i < resampled.length; i++) {
+        const v = Math.max(-1, Math.min(1, resampled[i]));
+        view.setInt16(p, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+        p += 2;
+      }
+      return new Blob([buf], { type: 'audio/wav' });
+    }
+
+    function stopBrowserSpeakerCapture(discard) {
+      const cap = browserSpeakerCapture;
+      browserSpeakerCapture = null;
+      if (!cap) return null;
+      return cap.stop(Boolean(discard));
+    }
+
+    function startBrowserSpeakerCapture() {
+      stopBrowserSpeakerCapture(true);
+      if (nativeSTT || !voiceIdReady || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+        return;
+      }
+      let active = true;
+      let streamRef = null;
+      let ctxRef = null;
+      let srcRef = null;
+      let procRef = null;
+      let gainRef = null;
+      const chunks = [];
+
+      const capture = {
+        stop(discard) {
+          active = false;
+          try { if (procRef) procRef.disconnect(); } catch (_) {}
+          try { if (srcRef) srcRef.disconnect(); } catch (_) {}
+          try { if (gainRef) gainRef.disconnect(); } catch (_) {}
+          if (streamRef) {
+            for (const track of streamRef.getTracks()) track.stop();
+          }
+          const sr = ctxRef ? ctxRef.sampleRate : 16000;
+          if (ctxRef) {
+            ctxRef.close().catch(() => {});
+          }
+          if (discard || chunks.length === 0) return null;
+          return encodeBrowserPcm16Wav(chunks, sr);
+        }
+      };
+      browserSpeakerCapture = capture;
+
+      navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
+        .then((stream) => {
+          if (!active) {
+            for (const track of stream.getTracks()) track.stop();
+            return;
+          }
+          streamRef = stream;
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          ctxRef = new AudioCtx();
+          srcRef = ctxRef.createMediaStreamSource(stream);
+          procRef = ctxRef.createScriptProcessor(4096, 1, 1);
+          gainRef = ctxRef.createGain();
+          gainRef.gain.value = 0;
+          procRef.onaudioprocess = (ev) => {
+            if (!active) return;
+            chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+          };
+          srcRef.connect(procRef);
+          procRef.connect(gainRef);
+          gainRef.connect(ctxRef.destination);
+        })
+        .catch(() => {
+          if (browserSpeakerCapture === capture) {
+            browserSpeakerCapture = null;
+          }
+        });
+    }
+
+    async function identifyBrowserWav(wavBlob) {
+      if (!wavBlob || !voiceIdReady) return null;
+      try {
+        const fd = new FormData();
+        fd.append('file', wavBlob, 'browser-turn.wav');
+        const res = await fetch('/admin/household/identify', {
+          method: 'POST',
+          headers: { Accept: 'application/json' },
+          body: fd
+        });
+        if (!res.ok) return null;
+        const payload = await res.json();
+        const data = payload && payload.data;
+        if (data && data.matched && data.name) {
+          return { id: data.member_id || '', name: data.name, confidence: Number(data.confidence || 0) };
+        }
+      } catch (_) {}
+      return null;
     }
 
     function startListening(isFollowUp) {
@@ -1750,9 +2154,10 @@
           finishListeningState(true);
         };
 
-        rec.onend = () => {
+        rec.onend = async () => {
           if (activeBrowserRecognition !== rec) return;
           const heard = (finalTranscript || latestPartialTranscript).trim();
+          const capturedWav = stopBrowserSpeakerCapture(!heard);
           activeBrowserRecognition = null;
           isListening = false;
           latestPartialTranscript = '';
@@ -1763,15 +2168,25 @@
               endConversationFromVoice(heard);
               return;
             }
-            void submitMessageToBrain(heard, true);
+            if (isLikelySelfEcho(heard)) {
+              if (!isSpeaking && !chatInFlight) {
+                pushExpression('idle');
+                syncWakePauseState(false);
+              }
+              return;
+            }
+            const spk = capturedWav ? await identifyBrowserWav(capturedWav) : null;
+            void submitMessageToBrain(heard, true, spk);
           } else if (!isSpeaking && !chatInFlight) {
             pushExpression('idle');
             syncWakePauseState(false);
           }
         };
 
+        startBrowserSpeakerCapture();
         rec.start();
       } catch (_) {
+        stopBrowserSpeakerCapture(true);
         finishListeningState(true);
       }
     }
@@ -1779,10 +2194,17 @@
     window.__jorogumoNativeSttEvent = function(eventType, payload) {
       const text = String(payload || '').trim();
       if (eventType === 'wake') {
-        clearFollowUpListenTimer();
-        if (isSpeaking) {
-          stopSpeech(false);
+        if (isAssistantBusyForWake()) {
+          // Ignore stale wake triggers fired while assistant audio/chat is active.
+          if (nativeSTT && typeof nativeSTT.cancel === 'function') {
+            try {
+              nativeSTT.cancel();
+            } catch (_) {}
+          }
+          syncWakePauseState(true);
+          return;
         }
+        clearFollowUpListenTimer();
         isListening = true;
         latestPartialTranscript = '';
         updateListenToggleUI();
@@ -1796,6 +2218,19 @@
         if (isListening) {
           setFaceExpression('listening', activeName, false);
         }
+        return;
+      }
+      if (eventType === 'speaker') {
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed && parsed.name) {
+            pendingDetectedSpeaker = {
+              id: String(parsed.id || ''),
+              name: String(parsed.name || ''),
+              confidence: Number(parsed.confidence || 0)
+            };
+          }
+        } catch (_) {}
         return;
       }
       if (eventType === 'partial') {
@@ -1817,10 +2252,19 @@
             endConversationFromVoice(heard);
             return;
           }
+          if (isLikelySelfEcho(heard)) {
+            if (!isSpeaking && !chatInFlight) {
+              pushExpression('idle');
+              syncWakePauseState(false);
+            }
+            return;
+          }
           void submitMessageToBrain(heard, true);
         } else if (!isSpeaking && !chatInFlight) {
           pushExpression('idle');
           syncWakePauseState(false);
+        } else {
+          syncWakePauseState(true);
         }
         return;
       }
@@ -2004,6 +2448,12 @@
     updateListenToggleUI();
     updateWakeToggleUI();
     syncWakeWordConfig();
+    syncCharacterNamesToNative();
+    if (nativeSTT && typeof nativeSTT.setSpeakerIdEnabled === 'function') {
+      try {
+        nativeSTT.setSpeakerIdEnabled(voiceIdReady);
+      } catch (_) {}
+    }
     connectEventStream();
     sendHeartbeat();
     setInterval(sendHeartbeat, 15000);

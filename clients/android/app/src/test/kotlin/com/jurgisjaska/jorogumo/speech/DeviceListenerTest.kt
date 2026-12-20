@@ -63,6 +63,10 @@ class DeviceListenerTest {
     assertTrue(tarsCmd.matched)
     assertEquals("humor setting sixty percent", tarsCmd.command)
 
+    val tarsTaurus = ListenerHelpers.matchWakeWord("Hey Taurus, what's the mission?", "TARS")
+    assertTrue(tarsTaurus.matched)
+    assertEquals("what's the mission?", tarsTaurus.command)
+
     // Does not false-trigger inside unrelated words like "stars" or "rocking".
     assertFalse(ListenerHelpers.matchWakeWord("Look at the stars tonight", "TARS").matched)
     assertFalse(ListenerHelpers.matchWakeWord("This song is rocking", "Rocky").matched)
@@ -80,8 +84,12 @@ class DeviceListenerTest {
 
   @Test
   fun extractTranscribeTextParsesBrainJsonEnvelope() {
-    val resp = """{"status":"success","data":{"text":"Change to J.A.R.V.I.S.","model":"whisper","latency_ms":210}}"""
+    val resp = """{"status":"success","data":{"text":"Change to J.A.R.V.I.S.","speaker_id":"danute","speaker_name":"Danutė","speaker_confidence":0.874,"model":"whisper","latency_ms":210}}"""
     assertEquals("Change to J.A.R.V.I.S.", ListenerHelpers.extractTranscribeText(resp))
+    val parsed = ListenerHelpers.extractTranscribeResult(resp)
+    assertEquals("danute", parsed.speakerId)
+    assertEquals("Danutė", parsed.speakerName)
+    assertEquals(0.874, parsed.speakerConfidence, 0.001)
     assertEquals("", ListenerHelpers.extractTranscribeText("""{"status":"error","message":"offline"}"""))
   }
 
@@ -103,11 +111,73 @@ class DeviceListenerTest {
 
   @Test
   fun buildBiasingStringsIncludesActiveCharacterAndCommands() {
-    val strings = ListenerHelpers.buildBiasingStrings("Baymax")
+    val strings = ListenerHelpers.buildBiasingStrings("Baymax", listOf("Rocky", "TARS", "J.A.R.V.I.S.", "Baymax"))
     assertTrue(strings.contains("Baymax"))
     assertTrue(strings.contains("Rocky"))
     assertTrue(strings.contains("TARS"))
+    assertTrue(strings.contains("Tars"))
+    assertTrue(strings.contains("switch to TARS"))
+    assertTrue(strings.contains("switch to Tars"))
+    assertTrue(strings.contains("change to TARS"))
+    assertTrue(strings.contains("switch to Baymax"))
+    assertTrue(strings.contains("Jurgis"))
+    assertTrue(strings.contains("Ema"))
+    assertTrue(strings.contains("Danutė"))
+    assertTrue(strings.contains("Danute"))
     assertTrue(strings.contains("stop"))
+  }
+
+  @Test
+  fun parseStringArrayJsonExtractsCharacterNames() {
+    assertEquals(
+      listOf("Rocky", "TARS", "J.A.R.V.I.S."),
+      ListenerHelpers.parseStringArrayJson("""["Rocky","TARS","J.A.R.V.I.S."]"""),
+    )
+    assertEquals(emptyList<String>(), ListenerHelpers.parseStringArrayJson("invalid"))
+  }
+
+  @Test
+  fun selectBestTranscriptPrefersExactCharacterMatchInNBestHypotheses() {
+    val roster = listOf("Rocky", "TARS", "J.A.R.V.I.S.")
+    assertEquals(
+      "switch to TARS",
+      ListenerHelpers.selectBestTranscript(listOf("switch to Taurus", "switch to TARS", "switch to tars"), roster),
+    )
+    assertEquals(
+      "Hey TARS what time is it",
+      ListenerHelpers.selectBestTranscript(listOf("Hey Taurus what time is it", "Hey TARS what time is it"), roster),
+    )
+    assertEquals(
+      "What is the weather today",
+      ListenerHelpers.selectBestTranscript(listOf("What is the weather today", "What is the weather tonight"), roster),
+    )
+  }
+
+  @Test
+  fun normalizeSwitchCommandTranscriptRepairsMisheardCharacterNamesOnlyInSwitchCommands() {
+    val roster = listOf("Rocky", "TARS", "J.A.R.V.I.S.")
+    assertEquals("switch to TARS", ListenerHelpers.normalizeSwitchCommandTranscript("switch to Taurus", roster))
+    assertEquals("change to TARS", ListenerHelpers.normalizeSwitchCommandTranscript("change to Taurus.", roster))
+    assertEquals(
+      "Hey Rocky, switch to TARS",
+      ListenerHelpers.normalizeSwitchCommandTranscript("Hey Rocky, switch to Taurus please", roster),
+    )
+    assertEquals("switch back to TARS", ListenerHelpers.normalizeSwitchCommandTranscript("switch back to Torres", roster))
+    assertEquals(
+      "change character to J.A.R.V.I.S.",
+      ListenerHelpers.normalizeSwitchCommandTranscript("change character to jarvus", roster),
+    )
+    assertEquals("switch to Rocky", ListenerHelpers.normalizeSwitchCommandTranscript("switch to rockie", roster))
+
+    // Normal conversation mentioning Taurus or unknown switch targets must stay untouched.
+    assertEquals(
+      "Tell me about the Taurus constellation",
+      ListenerHelpers.normalizeSwitchCommandTranscript("Tell me about the Taurus constellation", roster),
+    )
+    assertEquals(
+      "switch to unknownbot",
+      ListenerHelpers.normalizeSwitchCommandTranscript("switch to unknownbot", roster),
+    )
   }
 
   @Test

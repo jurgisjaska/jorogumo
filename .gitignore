@@ -39,3 +39,4 @@ var/scripts/
 var/models/
 var/tts-venv/
 var/voices/
+var/household.json

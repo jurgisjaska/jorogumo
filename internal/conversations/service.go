@@ -3,11 +3,11 @@ package conversations
 import (
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"github.com/jurgisjaska/jorogumo/internal/ai"
 	"github.com/jurgisjaska/jorogumo/internal/database/conversation"
 	"github.com/jurgisjaska/jorogumo/internal/database/message"
@@ -18,7 +18,7 @@ import (
 const maxTitleRunes = 80
 
 var (
-	// ErrInvalidConversationID is returned when a requested conversation ID is not a valid UUID.
+	// ErrInvalidConversationID is returned when a requested conversation ID is not a valid numeric ID.
 	ErrInvalidConversationID = errors.New("invalid conversation id")
 	// ErrConversationNotFound is returned when a conversation cannot be found in storage.
 	ErrConversationNotFound = errors.New("conversation not found")
@@ -109,8 +109,8 @@ func (s *Service) RecordSpeech(characterID string, utterance runtime.SpeechUtter
 		return nil
 	}
 
-	var charPtr *uuid.UUID
-	if parsed, err := uuid.Parse(strings.TrimSpace(characterID)); err == nil {
+	var charPtr *uint64
+	if parsed, err := parsePositiveID(characterID); err == nil {
 		charPtr = &parsed
 	}
 
@@ -126,7 +126,6 @@ func (s *Service) RecordSpeech(characterID string, utterance runtime.SpeechUtter
 			continue
 		}
 		segments = append(segments, speech.Segment{
-			ID:           newOrderedUUID(),
 			SegmentOrder: idx,
 			Text:         segText,
 			Expression:   strings.TrimSpace(seg.Expression),
@@ -135,7 +134,6 @@ func (s *Service) RecordSpeech(characterID string, utterance runtime.SpeechUtter
 	}
 
 	entity := &speech.Utterance{
-		ID:                newOrderedUUID(),
 		SequenceNo:        utterance.ID,
 		CharacterID:       charPtr,
 		Text:              text,
@@ -248,12 +246,12 @@ func (s *Service) ActiveConversation(characterID string, maxTurns int) (string, 
 		return "", nil, nil
 	}
 
-	charUUID, err := uuid.Parse(strings.TrimSpace(characterID))
+	charID, err := parsePositiveID(characterID)
 	if err != nil {
 		return "", nil, nil
 	}
 
-	latest, err := s.conversations.FindLatestByCharacterID(charUUID)
+	latest, err := s.conversations.FindLatestByCharacterID(charID)
 	if err != nil || latest == nil {
 		return "", nil, err
 	}
@@ -272,7 +270,7 @@ func (s *Service) ActiveConversation(characterID string, maxTurns int) (string, 
 		return "", nil, err
 	}
 	if len(rows) == 0 {
-		return latest.ID.String(), nil, nil
+		return formatID(latest.ID), nil, nil
 	}
 
 	history := make([]ai.Message, 0, len(rows))
@@ -298,7 +296,7 @@ func (s *Service) ActiveConversation(characterID string, maxTurns int) (string, 
 		history = history[len(history)-maxMessages:]
 	}
 
-	return latest.ID.String(), history, nil
+	return formatID(latest.ID), history, nil
 }
 
 // RecordTurn persists a user prompt and assistant response into the active conversation
@@ -308,7 +306,7 @@ func (s *Service) RecordTurn(characterID, conversationID string, turn TurnRecord
 		return conversationID, nil
 	}
 
-	charUUID, err := uuid.Parse(strings.TrimSpace(characterID))
+	charID, err := parsePositiveID(characterID)
 	if err != nil {
 		return conversationID, nil
 	}
@@ -318,21 +316,18 @@ func (s *Service) RecordTurn(characterID, conversationID string, turn TurnRecord
 		now = time.Now().UTC()
 	}
 
-	var convUUID uuid.UUID
+	var convID uint64
 	createdNew := false
-	if trimmed := strings.TrimSpace(conversationID); trimmed != "" {
-		if parsed, parseErr := uuid.Parse(trimmed); parseErr == nil {
-			convUUID = parsed
-		}
+	if parsed, parseErr := parsePositiveID(conversationID); parseErr == nil {
+		convID = parsed
 	}
 
 	deviceLabel := strings.TrimSpace(turn.DeviceID)
 
-	if convUUID == uuid.Nil {
+	if convID == 0 {
 		title := buildConversationTitle(turn.UserInput)
 		conv := &conversation.Conversation{
-			ID:          newOrderedUUID(),
-			CharacterID: charUUID,
+			CharacterID: charID,
 			DeviceLabel: deviceLabel,
 			Title:       &title,
 			CreatedAt:   now,
@@ -341,21 +336,20 @@ func (s *Service) RecordTurn(characterID, conversationID string, turn TurnRecord
 		if err := s.conversations.Create(conv); err != nil {
 			return "", err
 		}
-		convUUID = conv.ID
+		convID = conv.ID
 		createdNew = true
 	}
 
 	if userText := strings.TrimSpace(turn.UserInput); userText != "" {
 		userMsg := &message.Message{
-			ID:             newOrderedUUID(),
-			ConversationID: convUUID,
+			ConversationID: convID,
 			Role:           message.RoleUser,
 			Content:        userText,
 			DeviceLabel:    deviceLabel,
 			CreatedAt:      now,
 		}
 		if err := s.messages.Create(userMsg); err != nil {
-			return convUUID.String(), err
+			return formatID(convID), err
 		}
 	}
 
@@ -370,8 +364,7 @@ func (s *Service) RecordTurn(characterID, conversationID string, turn TurnRecord
 			errPtr = &errText
 		}
 		assistantMsg := &message.Message{
-			ID:             newOrderedUUID(),
-			ConversationID: convUUID,
+			ConversationID: convID,
 			Role:           message.RoleAssistant,
 			Content:        assistantText,
 			DeviceLabel:    deviceLabel,
@@ -385,15 +378,15 @@ func (s *Service) RecordTurn(characterID, conversationID string, turn TurnRecord
 			CreatedAt:      now,
 		}
 		if err := s.messages.Create(assistantMsg); err != nil {
-			return convUUID.String(), err
+			return formatID(convID), err
 		}
 	}
 
 	if !createdNew {
-		_ = s.conversations.Touch(convUUID)
+		_ = s.conversations.Touch(convID)
 	}
 
-	return convUUID.String(), nil
+	return formatID(convID), nil
 }
 
 // EndConversation marks the active conversation ended via conversations.ended_at so history remains
@@ -403,26 +396,24 @@ func (s *Service) EndConversation(characterID, conversationID, deviceID, userInp
 		return nil
 	}
 
-	var convUUID uuid.UUID
-	if trimmed := strings.TrimSpace(conversationID); trimmed != "" {
-		if parsed, err := uuid.Parse(trimmed); err == nil {
-			convUUID = parsed
-		}
+	var convID uint64
+	if parsed, err := parsePositiveID(conversationID); err == nil {
+		convID = parsed
 	}
 
-	if convUUID == uuid.Nil {
-		charUUID, err := uuid.Parse(strings.TrimSpace(characterID))
+	if convID == 0 {
+		charID, err := parsePositiveID(characterID)
 		if err != nil {
 			return nil
 		}
-		latest, err := s.conversations.FindLatestByCharacterID(charUUID)
+		latest, err := s.conversations.FindLatestByCharacterID(charID)
 		if err != nil || latest == nil || latest.EndedAt != nil {
 			return err
 		}
-		convUUID = latest.ID
+		convID = latest.ID
 	}
 
-	return s.conversations.End(convUUID, time.Now().UTC(), strings.TrimSpace(deviceID), strings.TrimSpace(userInput))
+	return s.conversations.End(convID, time.Now().UTC(), strings.TrimSpace(deviceID), strings.TrimSpace(userInput))
 }
 
 // LoadRecentInteractions reconstructs recent InteractionLog rows from persisted conversations
@@ -445,6 +436,11 @@ func (s *Service) LoadRecentInteractions(limit int) ([]runtime.InteractionLog, e
 
 	entries := make([]runtime.InteractionLog, 0, limit)
 	for _, conv := range convs {
+		charID := ""
+		if conv.CharacterID > 0 {
+			charID = formatID(conv.CharacterID)
+		}
+
 		rows, msgErr := s.messages.FindManyByConversationID(conv.ID, 0)
 		if msgErr != nil {
 			continue
@@ -473,6 +469,7 @@ func (s *Service) LoadRecentInteractions(limit int) ([]runtime.InteractionLog, e
 				}
 				entries = append(entries, runtime.InteractionLog{
 					Timestamp:   row.CreatedAt,
+					CharacterID: charID,
 					DeviceID:    deviceID,
 					UserInput:   userInput,
 					Response:    row.Content,
@@ -496,17 +493,22 @@ func (s *Service) LoadRecentInteractions(limit int) ([]runtime.InteractionLog, e
 				endedDevice = strings.TrimSpace(*conv.EndedDeviceLabel)
 			}
 			entries = append(entries, runtime.InteractionLog{
-				Timestamp:  *conv.EndedAt,
-				DeviceID:   endedDevice,
-				UserInput:  endedInput,
-				Response:   "(conversation ended)",
-				Expression: "idle",
-				ToolsUsed:  []string{"dev_stop_conversation"},
-				Provider:   "command",
-				Model:      "dev-command",
+				Timestamp:   *conv.EndedAt,
+				CharacterID: charID,
+				DeviceID:    endedDevice,
+				UserInput:   endedInput,
+				Response:    "(conversation ended)",
+				Expression:  "idle",
+				ToolsUsed:   []string{"dev_stop_conversation"},
+				Provider:    "command",
+				Model:       "dev-command",
 			})
 		}
 	}
+
+	slices.SortStableFunc(entries, func(a, b runtime.InteractionLog) int {
+		return a.Timestamp.Compare(b.Timestamp)
+	})
 
 	if len(entries) > limit {
 		entries = entries[len(entries)-limit:]
@@ -526,11 +528,11 @@ func (s *Service) List(characterID string, limit int) ([]Summary, error) {
 	var rows conversation.Conversations
 	var err error
 	if trimmed := strings.TrimSpace(characterID); trimmed != "" {
-		charUUID, parseErr := uuid.Parse(trimmed)
+		charID, parseErr := parsePositiveID(trimmed)
 		if parseErr != nil {
 			return []Summary{}, nil
 		}
-		rows, err = s.conversations.FindManyByCharacterID(charUUID, limit)
+		rows, err = s.conversations.FindManyByCharacterID(charID, limit)
 	} else {
 		rows, err = s.conversations.FindMany(limit)
 	}
@@ -551,12 +553,12 @@ func (s *Service) Get(conversationID string) (*Detail, error) {
 	if !s.Enabled() {
 		return nil, ErrConversationNotFound
 	}
-	convUUID, err := uuid.Parse(strings.TrimSpace(conversationID))
+	convID, err := parsePositiveID(conversationID)
 	if err != nil {
 		return nil, ErrInvalidConversationID
 	}
 
-	conv, err := s.conversations.Find(convUUID)
+	conv, err := s.conversations.Find(convID)
 	if err != nil || conv == nil {
 		return nil, ErrConversationNotFound
 	}
@@ -572,8 +574,8 @@ func (s *Service) Get(conversationID string) (*Detail, error) {
 			errMsg = *m.ErrorMessage
 		}
 		views = append(views, MessageView{
-			ID:             m.ID.String(),
-			ConversationID: m.ConversationID.String(),
+			ID:             formatID(m.ID),
+			ConversationID: formatID(m.ConversationID),
 			Role:           m.Role,
 			Content:        m.Content,
 			DeviceID:       m.DeviceLabel,
@@ -599,11 +601,11 @@ func (s *Service) Delete(conversationID string) error {
 	if !s.Enabled() {
 		return ErrConversationNotFound
 	}
-	convUUID, err := uuid.Parse(strings.TrimSpace(conversationID))
+	convID, err := parsePositiveID(conversationID)
 	if err != nil {
 		return ErrInvalidConversationID
 	}
-	return s.conversations.Delete(convUUID)
+	return s.conversations.Delete(convID)
 }
 
 func buildSummary(conv conversation.Conversation, msgs message.Messages) Summary {
@@ -628,8 +630,8 @@ func buildSummary(conv conversation.Conversation, msgs message.Messages) Summary
 	}
 
 	return Summary{
-		ID:           conv.ID.String(),
-		CharacterID:  conv.CharacterID.String(),
+		ID:           formatID(conv.ID),
+		CharacterID:  formatID(conv.CharacterID),
 		Title:        title,
 		MessageCount: userAssistantCount,
 		Ended:        conv.EndedAt != nil,
@@ -652,9 +654,14 @@ func buildConversationTitle(firstMessage string) string {
 	return strings.TrimSpace(string(runes[:maxTitleRunes-1])) + "…"
 }
 
-func newOrderedUUID() uuid.UUID {
-	if id, err := uuid.NewV7(); err == nil {
-		return id
+func parsePositiveID(raw string) (uint64, error) {
+	id, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+	if err != nil || id == 0 {
+		return 0, ErrInvalidConversationID
 	}
-	return uuid.New()
+	return id, nil
+}
+
+func formatID(id uint64) string {
+	return strconv.FormatUint(id, 10)
 }

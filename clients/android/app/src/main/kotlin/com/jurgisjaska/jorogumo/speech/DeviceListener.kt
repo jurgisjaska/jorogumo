@@ -46,6 +46,7 @@ private const val ON_DEVICE_WATCHDOG_MS = 12000L
 private const val MAX_ACTIVE_AUDIO_BYTES = SAMPLE_RATE * 2 * 20 // 20 seconds max
 private const val MIN_STT_AUDIO_BYTES = SAMPLE_RATE * 2 / 4 // 250ms minimum audio
 private const val PRE_SPEECH_RING_CHUNKS = 12 // ~1.5s pre-speech context so soft starts never clip
+private const val WAKE_STANDBY_WARMUP_CHUNKS = 2 // ~256ms discarded on wake resume to drop mic/echo transients
 private const val SPEECH_RMS_THRESHOLD = 220.0
 private const val BRAIN_STT_CONNECT_TIMEOUT_MS = 2000
 private const val BRAIN_STT_READ_TIMEOUT_MS = 20000
@@ -53,6 +54,13 @@ private const val BRAIN_STT_READ_TIMEOUT_MS = 20000
 internal data class WakeMatch(
   val matched: Boolean,
   val command: String,
+)
+
+internal data class BrainTranscribeResult(
+  val text: String,
+  val speakerId: String = "",
+  val speakerName: String = "",
+  val speakerConfidence: Double = 0.0,
 )
 
 internal object ListenerHelpers {
@@ -86,6 +94,319 @@ internal object ListenerHelpers {
       .trim()
   }
 
+  private val defaultCharacterNames = listOf("Rocky", "TARS", "J.A.R.V.I.S.")
+  private const val MAX_BIASING_STRINGS = 80
+
+  private val switchCommandRegex =
+    Regex(
+      """(?iu)^((?:(?:hey|ok|okay|hi|hello|please|can\s+you|could\s+you|would\s+you)\s+|[\p{L}\p{N}.'-]+[,:]?\s+){0,4}?(?:switch|change)(?:\s+(?:character|voice|back|over))?\s+to)\s+(.+?)\s*$""",
+    )
+
+  private val knownCharacterSttAliases: Map<String, List<String>> =
+    mapOf(
+      "rocky" to listOf("rockie", "roki", "roky", "rocki", "raqui", "raki", "roccy", "rokie", "rokey", "rockey"),
+      "tars" to
+        listOf(
+          "taurus",
+          "tarus",
+          "tauras",
+          "tarrus",
+          "tarz",
+          "tares",
+          "tarse",
+          "taras",
+          "torres",
+          "tors",
+          "tours",
+          "tarez",
+          "tarrs",
+          "tarsus",
+          "tarsis",
+          "dars",
+        ),
+      "jarvis" to listOf("jarves", "jarvus", "jarviss", "gervis", "charvis", "jarbas", "jarvas", "jarvish"),
+    )
+
+  /**
+   * Parses a lightweight JSON string array (e.g. ["Rocky","TARS","J.A.R.V.I.S."]) into trimmed non-empty strings.
+   */
+  fun parseStringArrayJson(json: String?): List<String> {
+    val raw = json?.trim().orEmpty()
+    if (!raw.startsWith("[") || !raw.endsWith("]")) return emptyList()
+    val itemRegex = Regex("\"((?:\\\\.|[^\"\\\\])*)\"")
+    val out = LinkedHashSet<String>()
+    for (match in itemRegex.findAll(raw)) {
+      val value =
+        match.groupValues[1]
+          .replace("\\\"", "\"")
+          .replace("\\\\", "\\")
+          .trim()
+      if (value.isNotEmpty()) {
+        out.add(value)
+      }
+    }
+    return out.toList()
+  }
+
+  private fun compactAlphaNum(raw: String?): String =
+    raw
+      ?.lowercase(Locale.ROOT)
+      ?.filter { it.isLetterOrDigit() }
+      .orEmpty()
+
+  private fun spokenBiasingForms(name: String): List<String> {
+    val clean = name.trim()
+    if (clean.isEmpty()) return emptyList()
+    val forms = LinkedHashSet<String>()
+    forms.add(clean)
+    if (clean.contains('.')) {
+      val noDots = clean.replace(".", "").trim()
+      if (noDots.isNotEmpty()) {
+        val titled =
+          noDots.lowercase(Locale.ROOT).replaceFirstChar { ch ->
+            if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
+          }
+        forms.add(titled)
+      }
+    }
+    if (clean.length >= 3 && clean == clean.uppercase(Locale.ROOT) && clean.all { it.isLetter() }) {
+      val titled =
+        clean.lowercase(Locale.ROOT).replaceFirstChar { ch ->
+          if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
+        }
+      forms.add(titled)
+    }
+    return forms.toList()
+  }
+
+  private fun consonantSkeleton(compact: String): String {
+    if (compact.isEmpty()) return ""
+    val sb = StringBuilder()
+    var prev = '\u0000'
+    for (i in compact.indices) {
+      val ch = compact[i]
+      val isVowel = ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u' || ch == 'y'
+      if (i == 0 || !isVowel) {
+        if (ch != prev) {
+          sb.append(ch)
+          prev = ch
+        }
+      }
+    }
+    return sb.toString()
+  }
+
+  private fun samePhoneticInitial(a: Char, b: Char): Boolean {
+    if (a == b) return true
+    val pair = setOf(a, b)
+    return pair == setOf('t', 'd') || pair == setOf('c', 'k') || pair == setOf('j', 'g')
+  }
+
+  private fun levenshteinDistance(a: String, b: String): Int {
+    if (a.isEmpty()) return b.length
+    if (b.isEmpty()) return a.length
+    var prev = IntArray(b.length + 1) { it }
+    var curr = IntArray(b.length + 1)
+    for (i in 1..a.length) {
+      curr[0] = i
+      for (j in 1..b.length) {
+        val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+        curr[j] = minOf(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+      }
+      val tmp = prev
+      prev = curr
+      curr = tmp
+    }
+    return prev[b.length]
+  }
+
+  private fun cleanSwitchTarget(raw: String): String {
+    var cleaned =
+      raw
+        .lowercase(Locale.ROOT)
+        .replace(Regex("[^\\p{L}\\p{N}\\s]+"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    while (true) {
+      val before = cleaned
+      for (prefix in listOf("the ", "character ", "voice ", "to ")) {
+        if (cleaned.startsWith(prefix)) {
+          cleaned = cleaned.removePrefix(prefix).trim()
+        }
+      }
+      for (suffix in listOf(" please", " now", " character", " voice", " mode", " for me")) {
+        if (cleaned.endsWith(suffix)) {
+          cleaned = cleaned.removeSuffix(suffix).trim()
+        }
+      }
+      if (cleaned == before) break
+    }
+    return cleaned
+  }
+
+  private fun containsExactCharacterName(transcript: String, characterNames: List<String>): Boolean {
+    val roster = if (characterNames.isNotEmpty()) characterNames else defaultCharacterNames
+    for (name in roster) {
+      for (form in spokenBiasingForms(name)) {
+        val tokens =
+          form
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[^\\p{L}\\p{N}\\s]+"), " ")
+            .trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) continue
+        val pattern = tokens.joinToString("[\\s.,'-]+") { Regex.escape(it) }
+        val regex = Regex("(?iu)(?:^|[^\\p{L}\\p{N}])($pattern)(?:$|[^\\p{L}\\p{N}])")
+        if (regex.containsMatchIn(transcript)) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  /**
+   * Resolves a spoken character target (including common STT mishearings like "Taurus" -> "TARS")
+   * against the known character roster.
+   */
+  fun matchKnownCharacter(query: String?, characterNames: List<String> = defaultCharacterNames): String? {
+    val roster = if (characterNames.isNotEmpty()) characterNames else defaultCharacterNames
+    val cleaned = cleanSwitchTarget(query.orEmpty())
+    if (cleaned.isEmpty()) return null
+    val needle = compactAlphaNum(cleaned)
+    if (needle.isEmpty()) return null
+    val words = cleaned.split(' ').filter { it.isNotEmpty() }.map { compactAlphaNum(it) }.filter { it.isNotEmpty() }
+
+    // 1. Exact compact match (e.g. "tars" == "TARS", "jarvis" == "J.A.R.V.I.S.").
+    for (name in roster) {
+      if (compactAlphaNum(name) == needle) return name
+    }
+
+    // 2. Known phonetic/STT alias match on full target or individual words.
+    for (name in roster) {
+      val key = compactAlphaNum(name)
+      val aliases = knownCharacterSttAliases[key] ?: continue
+      if (needle in aliases || words.any { it in aliases }) {
+        return name
+      }
+    }
+
+    // 3. Prefix/substring match for multi-word descriptions (e.g. "rocky the alien").
+    for (name in roster) {
+      val cand = compactAlphaNum(name)
+      if ((needle.length >= 3 && cand.startsWith(needle)) || (cand.length >= 3 && needle.contains(cand))) {
+        return name
+      }
+    }
+
+    // 4. Phonetic consonant-skeleton match (e.g. "taurus" -> "trs" == "tars" -> "trs").
+    val probeTokens = LinkedHashSet<String>().apply {
+      add(needle)
+      addAll(words)
+    }
+    var bestPhoneticName: String? = null
+    var bestPhoneticDist = Int.MAX_VALUE
+    for (token in probeTokens) {
+      if (token.length < 3) continue
+      val tokenSkel = consonantSkeleton(token)
+      if (tokenSkel.length < 3) continue
+      for (name in roster) {
+        val cand = compactAlphaNum(name)
+        if (cand.length < 3) continue
+        if (!samePhoneticInitial(token.first(), cand.first())) continue
+        if (consonantSkeleton(cand) != tokenSkel) continue
+        val dist = levenshteinDistance(token, cand)
+        if (dist <= 3 && dist < bestPhoneticDist) {
+          bestPhoneticDist = dist
+          bestPhoneticName = name
+        }
+      }
+    }
+    if (bestPhoneticName != null) {
+      return bestPhoneticName
+    }
+
+    // 5. Light Levenshtein fuzzy match.
+    var bestName: String? = null
+    var bestDist = Int.MAX_VALUE
+    for (token in probeTokens) {
+      if (token.length < 3) continue
+      for (name in roster) {
+        val cand = compactAlphaNum(name)
+        if (cand.length < 3) continue
+        val maxDist = if (cand.length >= 5) 2 else 1
+        val dist = levenshteinDistance(token, cand)
+        if (dist <= maxDist && dist < bestDist) {
+          bestDist = dist
+          bestName = name
+        }
+      }
+    }
+    return bestName
+  }
+
+  /**
+   * Selects the best recognition hypothesis from Android SpeechRecognizer N-best results,
+   * preferring hypotheses that contain an exact known character name (especially in switch commands)
+   * over common phonetic mishearings like "Taurus" for "TARS".
+   */
+  fun selectBestTranscript(matches: List<String>?, characterNames: List<String> = defaultCharacterNames): String {
+    val candidates = matches?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+    if (candidates.isEmpty()) return ""
+    if (candidates.size == 1) return candidates.first()
+
+    val roster = if (characterNames.isNotEmpty()) characterNames else defaultCharacterNames
+    val top = candidates.first()
+
+    // If any candidate is a switch command, prefer the one whose target exactly matches a known character.
+    val topSwitch = switchCommandRegex.matchEntire(top)
+    if (topSwitch != null) {
+      val exactRosterKeys = roster.map { compactAlphaNum(it) }.toSet()
+      val topTargetKey = compactAlphaNum(cleanSwitchTarget(topSwitch.groupValues[2]))
+      if (topTargetKey !in exactRosterKeys) {
+        for (cand in candidates.drop(1)) {
+          val candSwitch = switchCommandRegex.matchEntire(cand) ?: continue
+          val candTargetKey = compactAlphaNum(cleanSwitchTarget(candSwitch.groupValues[2]))
+          if (candTargetKey in exactRosterKeys) {
+            return cand
+          }
+        }
+      }
+    }
+
+    // Even outside switch commands, prefer a closely matching N-best alternative that names a known character.
+    if (!containsExactCharacterName(top, roster)) {
+      val topWordCount = top.split(Regex("\\s+")).size
+      for (cand in candidates.drop(1)) {
+        val candWordCount = cand.split(Regex("\\s+")).size
+        if (abs(candWordCount - topWordCount) <= 1 && containsExactCharacterName(cand, roster)) {
+          return cand
+        }
+      }
+    }
+
+    return top
+  }
+
+  /**
+   * Repairs STT character-name mishearings specifically inside explicit switch/change commands
+   * (e.g. "switch to Taurus" -> "switch to TARS"), while leaving normal conversation untouched.
+   */
+  fun normalizeSwitchCommandTranscript(
+    transcript: String?,
+    characterNames: List<String> = defaultCharacterNames,
+  ): String {
+    val text = transcript?.trim().orEmpty()
+    if (text.isEmpty()) return ""
+    val match = switchCommandRegex.matchEntire(text) ?: return text
+    val prefix = match.groupValues[1].trim()
+    val rawTarget = match.groupValues[2].trim()
+    val roster = if (characterNames.isNotEmpty()) characterNames else defaultCharacterNames
+    val matchedName = matchKnownCharacter(rawTarget, roster) ?: return text
+    return "$prefix $matchedName"
+  }
+
   /**
    * Normalizes a character name into lowercase searchable wake aliases.
    * Example: "J.A.R.V.I.S." -> ["jarvis"], "Rocky" -> ["rocky", "rockie"].
@@ -108,8 +429,8 @@ internal object ListenerHelpers {
 
     when (normalized) {
       "rocky" -> aliases.addAll(listOf("rockie", "roki"))
-      "tars" -> aliases.addAll(listOf("tarz", "tares", "tarse"))
-      "jarvis" -> aliases.addAll(listOf("jarves", "jarvus"))
+      "tars" -> aliases.addAll(listOf("taurus", "tarz", "tares", "tarse", "torres", "taras"))
+      "jarvis" -> aliases.addAll(listOf("jarves", "jarvus", "charvis"))
     }
 
     return aliases.toList()
@@ -147,29 +468,83 @@ internal object ListenerHelpers {
 
   /**
    * Builds biasing phrases for Android 13+ on-device SpeechRecognizer so character names
-   * and voice commands are recognized accurately.
+   * (including spoken-case forms like "Tars" alongside "TARS") and full switch command phrases
+   * are recognized accurately.
    */
-  fun buildBiasingStrings(activeCharacterName: String?): ArrayList<String> {
+  fun buildBiasingStrings(
+    activeCharacterName: String?,
+    characterNames: List<String> = emptyList(),
+  ): ArrayList<String> {
     val phrases = LinkedHashSet<String>()
-    val cleanName = activeCharacterName?.trim().orEmpty()
-    if (cleanName.isNotEmpty()) {
-      phrases.add(cleanName)
+    fun addPhrase(value: String) {
+      val trimmed = value.trim()
+      if (trimmed.isNotEmpty() && phrases.size < MAX_BIASING_STRINGS) {
+        phrases.add(trimmed)
+      }
     }
-    phrases.addAll(
-      listOf(
-        "Rocky",
-        "TARS",
-        "J.A.R.V.I.S.",
-        "Jarvis",
-        "Jorogumo",
-        "change to",
-        "switch to",
-        "talk demo",
-        "stop",
-        "stop listening",
-        "end conversation",
-      ),
-    )
+
+    val roster = LinkedHashSet<String>()
+    val cleanActive = activeCharacterName?.trim().orEmpty()
+    if (cleanActive.isNotEmpty()) {
+      roster.add(cleanActive)
+    }
+    for (name in characterNames) {
+      val trimmed = name.trim()
+      if (trimmed.isNotEmpty()) {
+        roster.add(trimmed)
+      }
+    }
+    for (starter in defaultCharacterNames) {
+      roster.add(starter)
+    }
+
+    // 1. Character names and natural-case spoken variants (e.g. "TARS" + "Tars", "J.A.R.V.I.S." + "Jarvis").
+    for (name in roster) {
+      for (form in spokenBiasingForms(name)) {
+        addPhrase(form)
+      }
+    }
+
+    // 2. Full switch/change command phrases with each character name to strongly bias USM decoding.
+    for (name in roster) {
+      for (form in spokenBiasingForms(name)) {
+        addPhrase("switch to $form")
+        addPhrase("change to $form")
+      }
+      val primarySpoken = spokenBiasingForms(name).lastOrNull() ?: name
+      addPhrase("switch character to $primarySpoken")
+      addPhrase("change character to $primarySpoken")
+      addPhrase("switch voice to $primarySpoken")
+      addPhrase("change voice to $primarySpoken")
+      addPhrase("switch back to $primarySpoken")
+      addPhrase("change back to $primarySpoken")
+    }
+
+    // 3. Household names and core instant voice commands.
+    for (fixed in listOf(
+      "Jorogumo",
+      "Jurgis",
+      "Jurgi",
+      "Ema",
+      "Danutė",
+      "Danute",
+      "change to",
+      "switch to",
+      "change character to",
+      "switch character to",
+      "change voice to",
+      "switch voice to",
+      "switch back to",
+      "change back to",
+      "talk demo",
+      "play demo",
+      "stop",
+      "stop listening",
+      "end conversation",
+    )) {
+      addPhrase(fixed)
+    }
+
     return ArrayList(phrases)
   }
 
@@ -335,18 +710,43 @@ internal object ListenerHelpers {
   /**
    * Extracts the recognized "text" string from the Brain's /admin/stt/transcribe JSON envelope.
    */
-  fun extractTranscribeText(json: String?): String {
+  fun extractTranscribeText(json: String?): String = extractTranscribeResult(json).text
+
+  /**
+   * Extracts transcript text and optional detected household speaker metadata from /admin/stt/transcribe.
+   */
+  fun extractTranscribeResult(json: String?): BrainTranscribeResult {
     val raw = json?.trim().orEmpty()
-    if (raw.isEmpty()) return ""
-    val keyRegex = Regex("\"text\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
-    val match = keyRegex.find(raw) ?: return ""
-    return match.groupValues[1]
-      .replace("\\\"", "\"")
-      .replace("\\n", " ")
-      .replace("\\r", " ")
-      .replace("\\\\", "\\")
-      .replace(Regex("\\s+"), " ")
-      .trim()
+    if (raw.isEmpty()) return BrainTranscribeResult("")
+
+    fun extractStringField(field: String): String {
+      val regex = Regex("\"$field\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+      val match = regex.find(raw) ?: return ""
+      return match.groupValues[1]
+        .replace("\\\"", "\"")
+        .replace("\\n", " ")
+        .replace("\\r", " ")
+        .replace("\\\\", "\\")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    }
+
+    val confMatch = Regex("\"speaker_confidence\"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)").find(raw)
+    val conf = confMatch?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+
+    return BrainTranscribeResult(
+      text = extractStringField("text"),
+      speakerId = extractStringField("speaker_id"),
+      speakerName = extractStringField("speaker_name"),
+      speakerConfidence = conf,
+    )
+  }
+
+  fun buildSpeakerEventJson(id: String, name: String, confidence: Double): String {
+    val qId = SpeechHelpers.quoteJsString(id)
+    val qName = SpeechHelpers.quoteJsString(name)
+    val confStr = String.format(Locale.US, "%.3f", confidence.coerceIn(0.0, 1.0))
+    return "{\"id\":$qId,\"name\":$qName,\"confidence\":$confStr}"
   }
 }
 
@@ -380,15 +780,18 @@ class DeviceListener(
 
   @Volatile private var wakeEnabled = false
   @Volatile private var wakePaused = false
+  @Volatile private var appPaused = false
   @Volatile private var wakeWord = "Rocky"
   @Volatile private var wakeLang = "en-US"
   @Volatile private var wakeGrammarVersion = 0
+  @Volatile private var knownCharacters: List<String> = listOf("Rocky", "TARS", "J.A.R.V.I.S.")
 
   @Volatile private var desiredMode = ListenMode.IDLE
   @Volatile private var forceCommitActive = false
   @Volatile private var pendingManualStart = false
 
   @Volatile private var onDeviceSttUnavailable = false
+  @Volatile private var preferBrainStt = false
   @Volatile private var onDeviceActive = false
   private var onDeviceRecognizer: SpeechRecognizer? = null
   private var onDeviceSessionId = 0L
@@ -413,7 +816,7 @@ class DeviceListener(
   fun isAvailable(): Boolean = !shutdown
 
   private fun isOnDeviceSttSupported(): Boolean {
-    if (onDeviceSttUnavailable || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+    if (preferBrainStt || onDeviceSttUnavailable || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
       return false
     }
     return try {
@@ -423,6 +826,23 @@ class DeviceListener(
       false
     }
   }
+
+  fun setSpeakerIdEnabled(enabled: Boolean) {
+    if (preferBrainStt != enabled) {
+      preferBrainStt = enabled
+      Log.i(LISTENER_TAG, "Speaker voiceprint ID routing via Brain Whisper STT enabled=$enabled")
+    }
+  }
+
+  fun setCharacterNames(namesJson: String?) {
+    val parsed = ListenerHelpers.parseStringArrayJson(namesJson)
+    if (parsed.isNotEmpty() && parsed != knownCharacters) {
+      knownCharacters = parsed
+      Log.i(LISTENER_TAG, "Updated known character roster for STT biasing: $parsed")
+    }
+  }
+
+  private fun isWakeAllowedLocked(): Boolean = wakeEnabled && !wakePaused && !appPaused
 
   fun configureWakeWord(enabled: Boolean, name: String?, lang: String?) {
     val cleanName = name?.trim().orEmpty()
@@ -436,9 +856,9 @@ class DeviceListener(
         wakeGrammarVersion++
         Log.i(LISTENER_TAG, "Updated wake word to '$wakeWord'")
       }
-      if (!wakeEnabled && desiredMode == ListenMode.WAKE_STANDBY) {
+      if (!isWakeAllowedLocked() && desiredMode == ListenMode.WAKE_STANDBY) {
         desiredMode = ListenMode.IDLE
-      } else if (wakeEnabled && !wakePaused && desiredMode == ListenMode.IDLE) {
+      } else if (isWakeAllowedLocked() && desiredMode == ListenMode.IDLE) {
         desiredMode = ListenMode.WAKE_STANDBY
       }
     }
@@ -449,11 +869,26 @@ class DeviceListener(
     synchronized(stateLock) {
       if (shutdown) return
       wakePaused = paused
-      if (paused) {
+      if (!isWakeAllowedLocked()) {
         if (desiredMode == ListenMode.WAKE_STANDBY) {
           desiredMode = ListenMode.IDLE
         }
-      } else if (wakeEnabled && desiredMode == ListenMode.IDLE) {
+      } else if (desiredMode == ListenMode.IDLE) {
+        desiredMode = ListenMode.WAKE_STANDBY
+      }
+    }
+    reconcileEngine()
+  }
+
+  fun setAppPaused(paused: Boolean) {
+    synchronized(stateLock) {
+      if (shutdown) return
+      appPaused = paused
+      if (!isWakeAllowedLocked()) {
+        if (desiredMode == ListenMode.WAKE_STANDBY) {
+          desiredMode = ListenMode.IDLE
+        }
+      } else if (desiredMode == ListenMode.IDLE) {
         desiredMode = ListenMode.WAKE_STANDBY
       }
     }
@@ -502,7 +937,7 @@ class DeviceListener(
       pendingManualStart = false
       forceCommitActive = false
       wasActive = desiredMode == ListenMode.ACTIVE_LISTEN || onDeviceActive
-      desiredMode = if (wakeEnabled && !wakePaused) ListenMode.WAKE_STANDBY else ListenMode.IDLE
+      desiredMode = if (isWakeAllowedLocked()) ListenMode.WAKE_STANDBY else ListenMode.IDLE
     }
     if (onDeviceActive) {
       mainHandler.post { teardownOnDeviceRecognizerLocked() }
@@ -530,7 +965,7 @@ class DeviceListener(
       if (manual) {
         wakePaused = false
         desiredMode = ListenMode.ACTIVE_LISTEN
-      } else if (wakeEnabled && !wakePaused && desiredMode == ListenMode.IDLE) {
+      } else if (isWakeAllowedLocked() && desiredMode == ListenMode.IDLE) {
         desiredMode = ListenMode.WAKE_STANDBY
       }
     }
@@ -673,7 +1108,10 @@ class DeviceListener(
     var heardSpeech = false
     var completed = false
 
-    fun finishSession(fallbackToWhisper: Boolean = false) {
+    fun finishSession(
+      fallbackToWhisper: Boolean = false,
+      holdWakeUntilResumed: Boolean = false,
+    ) {
       if (completed || sessionId != onDeviceSessionId) return
       completed = true
       teardownOnDeviceRecognizerLocked()
@@ -681,11 +1119,18 @@ class DeviceListener(
         if (fallbackToWhisper) {
           onDeviceSttUnavailable = true
           // Keep desiredMode = ACTIVE_LISTEN so reconcileEngine falls back to AudioRecord + Whisper.
+        } else if (holdWakeUntilResumed) {
+          // Hold wake standby paused while JS submits the transcript and plays the assistant reply;
+          // JS explicitly resumes wake via setWakePaused(false) after playback + echo cooldown.
+          wakePaused = true
+          if (desiredMode == ListenMode.ACTIVE_LISTEN || desiredMode == ListenMode.WAKE_STANDBY) {
+            desiredMode = ListenMode.IDLE
+          }
         } else if (desiredMode == ListenMode.ACTIVE_LISTEN) {
-          desiredMode = if (wakeEnabled && !wakePaused) ListenMode.WAKE_STANDBY else ListenMode.IDLE
+          desiredMode = if (isWakeAllowedLocked()) ListenMode.WAKE_STANDBY else ListenMode.IDLE
         }
       }
-      if (!shutdown) {
+      if (!shutdown && !holdWakeUntilResumed) {
         mainHandler.postDelayed({ reconcileEngine() }, 80L)
       }
     }
@@ -714,8 +1159,8 @@ class DeviceListener(
       Runnable {
         if (completed || sessionId != onDeviceSessionId) return@Runnable
         Log.d(LISTENER_TAG, "On-device SpeechRecognizer timed out")
-        val partial = latestPartial.trim()
-        finishSession(fallbackToWhisper = false)
+        val partial = ListenerHelpers.normalizeSwitchCommandTranscript(latestPartial, knownCharacters)
+        finishSession(fallbackToWhisper = false, holdWakeUntilResumed = partial.isNotEmpty())
         if (partial.isNotEmpty()) {
           Log.i(LISTENER_TAG, "On-device STT timeout using partial: '$partial'")
           dispatchEvent("result", partial)
@@ -771,10 +1216,11 @@ class DeviceListener(
         override fun onResults(results: Bundle?) {
           if (completed || sessionId != onDeviceSessionId) return
           val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-          val text = ListenerHelpers.firstNonBlank(matches).ifEmpty { latestPartial.trim() }
-          finishSession(fallbackToWhisper = false)
+          val selected = ListenerHelpers.selectBestTranscript(matches, knownCharacters).ifEmpty { latestPartial.trim() }
+          val text = ListenerHelpers.normalizeSwitchCommandTranscript(selected, knownCharacters)
+          finishSession(fallbackToWhisper = false, holdWakeUntilResumed = text.isNotEmpty())
           if (text.isNotEmpty()) {
-            Log.i(LISTENER_TAG, "On-device SpeechRecognizer result: '$text'")
+            Log.i(LISTENER_TAG, "On-device SpeechRecognizer result: '$text' (candidates=$matches)")
             dispatchEvent("result", text)
           } else {
             dispatchEvent("error", "no_match")
@@ -783,7 +1229,7 @@ class DeviceListener(
 
         override fun onError(error: Int) {
           if (completed || sessionId != onDeviceSessionId) return
-          val partial = latestPartial.trim()
+          val partial = ListenerHelpers.normalizeSwitchCommandTranscript(latestPartial, knownCharacters)
           Log.w(LISTENER_TAG, "On-device SpeechRecognizer error=$error (heardSpeech=$heardSpeech, partial='$partial')")
 
           // Permanent unavailability errors -> fall back seamlessly to AudioRecord + Brain Whisper.
@@ -799,9 +1245,11 @@ class DeviceListener(
             return
           }
 
-          finishSession(fallbackToWhisper = false)
+          val willCommitPartial =
+            partial.isNotEmpty() && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+          finishSession(fallbackToWhisper = false, holdWakeUntilResumed = willCommitPartial)
 
-          if (partial.isNotEmpty() && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
+          if (willCommitPartial) {
             Log.i(LISTENER_TAG, "On-device SpeechRecognizer committing partial after error=$error: '$partial'")
             dispatchEvent("result", partial)
             return
@@ -824,7 +1272,7 @@ class DeviceListener(
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
         putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
         putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
@@ -833,7 +1281,7 @@ class DeviceListener(
           putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_LATENCY)
           putStringArrayListExtra(
             RecognizerIntent.EXTRA_BIASING_STRINGS,
-            ListenerHelpers.buildBiasingStrings(activeChar),
+            ListenerHelpers.buildBiasingStrings(activeChar, knownCharacters),
           )
         }
       }
@@ -862,6 +1310,7 @@ class DeviceListener(
     var activeLastPartial = ""
     var activeHeardSpeech = false
     var consecutiveLoudChunks = 0
+    var wakeWarmupChunksRemaining = 0
     val activeAudioPcm = ByteArrayOutputStream(SAMPLE_RATE * 2 * 6)
     val preSpeechRing = ArrayDeque<ByteArray>(PRE_SPEECH_RING_CHUNKS + 1)
 
@@ -973,8 +1422,20 @@ class DeviceListener(
       activeAudioPcm.reset()
       preSpeechRing.clear()
       forceCommitActive = false
+
+      val hasTranscriptToDeliver =
+        ListenerHelpers.isStopCommand(voskFallback, wakeWord) ||
+          rawPcmBytes.size >= MIN_STT_AUDIO_BYTES ||
+          voskFallback.isNotEmpty()
+
       synchronized(stateLock) {
-        desiredMode = if (wakeEnabled && !wakePaused) ListenMode.WAKE_STANDBY else ListenMode.IDLE
+        if (hasTranscriptToDeliver) {
+          // Hold wake standby paused until JS finishes processing/speaking or Brain STT returns no_match.
+          wakePaused = true
+          desiredMode = ListenMode.IDLE
+        } else {
+          desiredMode = if (isWakeAllowedLocked()) ListenMode.WAKE_STANDBY else ListenMode.IDLE
+        }
       }
       currentMode = ListenMode.IDLE
 
@@ -987,8 +1448,9 @@ class DeviceListener(
         val lang = wakeLang
         transcribeWithBrainAsync(wavBytes, lang, voskFallback)
       } else if (voskFallback.isNotEmpty()) {
-        Log.i(LISTENER_TAG, "Recognized command (vosk): '$voskFallback'")
-        dispatchEvent("result", voskFallback)
+        val repaired = ListenerHelpers.normalizeSwitchCommandTranscript(voskFallback, knownCharacters)
+        Log.i(LISTENER_TAG, "Recognized command (vosk): '$repaired' (raw='$voskFallback')")
+        dispatchEvent("result", repaired)
       } else {
         dispatchEvent("error", "no_match")
       }
@@ -1013,6 +1475,7 @@ class DeviceListener(
       } else {
         wakeRecognizer?.reset()
       }
+      wakeWarmupChunksRemaining = WAKE_STANDBY_WARMUP_CHUNKS
       currentMode = ListenMode.WAKE_STANDBY
     }
 
@@ -1060,6 +1523,16 @@ class DeviceListener(
         }
 
         if (currentMode == ListenMode.WAKE_STANDBY) {
+          // Re-check pause state after rec.read() returns so in-flight audio chunks read while
+          // playback started cannot fire a spurious wake event or clear wakePaused.
+          val stillWakeAllowed = synchronized(stateLock) { desiredMode == ListenMode.WAKE_STANDBY && isWakeAllowedLocked() }
+          if (!stillWakeAllowed) {
+            continue
+          }
+          if (wakeWarmupChunksRemaining > 0) {
+            wakeWarmupChunksRemaining--
+            continue
+          }
           val wr = wakeRecognizer ?: continue
           val isFinal = wr.acceptWaveForm(pcm, read)
           val heard =
@@ -1072,12 +1545,18 @@ class DeviceListener(
           if (heard.isNotEmpty()) {
             val match = ListenerHelpers.matchWakeWord(heard, wakeWord)
             if (match.matched) {
+              var accepted = false
+              synchronized(stateLock) {
+                if (desiredMode == ListenMode.WAKE_STANDBY && isWakeAllowedLocked()) {
+                  desiredMode = ListenMode.ACTIVE_LISTEN
+                  accepted = true
+                }
+              }
+              if (!accepted) {
+                continue
+              }
               Log.i(LISTENER_TAG, "Silent wake detected for '$wakeWord' (heard='$heard', final=$isFinal)")
               wr.reset()
-              synchronized(stateLock) {
-                wakePaused = false
-                desiredMode = ListenMode.ACTIVE_LISTEN
-              }
               dispatchEvent("wake", wakeWord)
               if (isOnDeviceSttSupported()) {
                 // Release AudioRecord immediately so On-Device SpeechRecognizer gets clean mic access.
@@ -1182,7 +1661,7 @@ class DeviceListener(
           if (!activeHeardSpeech && now - activeStartedAtMs >= ACTIVE_NO_SPEECH_TIMEOUT_MS) {
             Log.d(LISTENER_TAG, "Active listen timed out without speech; returning to wake standby")
             synchronized(stateLock) {
-              desiredMode = if (wakeEnabled && !wakePaused) ListenMode.WAKE_STANDBY else ListenMode.IDLE
+              desiredMode = if (isWakeAllowedLocked()) ListenMode.WAKE_STANDBY else ListenMode.IDLE
             }
             dispatchEvent("error", "speech_timeout")
             currentMode = ListenMode.IDLE
@@ -1208,15 +1687,31 @@ class DeviceListener(
   private fun transcribeWithBrainAsync(wavBytes: ByteArray, lang: String, voskFallback: String) {
     Thread(
       {
-        val whisperText = postWavToBrainSTT(wavBytes, lang)
+        val result = postWavToBrainSTT(wavBytes, lang)
         if (shutdown) return@Thread
-        if (whisperText.isNotEmpty()) {
-          Log.i(LISTENER_TAG, "Brain Whisper STT: '$whisperText' (vosk='$voskFallback')")
-          dispatchEvent("result", whisperText)
+        if (result.speakerName.isNotEmpty()) {
+          Log.i(LISTENER_TAG, "Identified speaker: '${result.speakerName}' (${result.speakerConfidence})")
+          dispatchEvent(
+            "speaker",
+            ListenerHelpers.buildSpeakerEventJson(result.speakerId, result.speakerName, result.speakerConfidence),
+          )
+        }
+        if (result.text.isNotEmpty()) {
+          val repaired = ListenerHelpers.normalizeSwitchCommandTranscript(result.text, knownCharacters)
+          Log.i(LISTENER_TAG, "Brain Whisper STT: '$repaired' (raw='${result.text}', vosk='$voskFallback')")
+          dispatchEvent("result", repaired)
         } else if (voskFallback.isNotEmpty()) {
-          Log.i(LISTENER_TAG, "Brain STT fallback to Vosk: '$voskFallback'")
-          dispatchEvent("result", voskFallback)
+          val repaired = ListenerHelpers.normalizeSwitchCommandTranscript(voskFallback, knownCharacters)
+          Log.i(LISTENER_TAG, "Brain STT fallback to Vosk: '$repaired' (raw='$voskFallback')")
+          dispatchEvent("result", repaired)
         } else {
+          synchronized(stateLock) {
+            wakePaused = false
+            if (isWakeAllowedLocked() && desiredMode == ListenMode.IDLE) {
+              desiredMode = ListenMode.WAKE_STANDBY
+            }
+          }
+          reconcileEngine()
           dispatchEvent("error", "no_match")
         }
       },
@@ -1224,9 +1719,9 @@ class DeviceListener(
     ).start()
   }
 
-  private fun postWavToBrainSTT(wavBytes: ByteArray, lang: String): String {
+  private fun postWavToBrainSTT(wavBytes: ByteArray, lang: String): BrainTranscribeResult {
     val base = brainBaseUrl.trimEnd('/')
-    if (base.isEmpty()) return ""
+    if (base.isEmpty()) return BrainTranscribeResult("")
     val boundary = "----JorogumoSTT${System.currentTimeMillis()}"
     var conn: HttpURLConnection? = null
     return try {
@@ -1258,13 +1753,13 @@ class DeviceListener(
       val status = conn.responseCode
       if (status !in 200..299) {
         Log.w(LISTENER_TAG, "Brain STT returned HTTP $status; falling back to Vosk")
-        return ""
+        return BrainTranscribeResult("")
       }
       val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-      ListenerHelpers.extractTranscribeText(body)
+      ListenerHelpers.extractTranscribeResult(body)
     } catch (err: Throwable) {
       Log.w(LISTENER_TAG, "Brain STT request failed (${err.message}); falling back to Vosk")
-      ""
+      BrainTranscribeResult("")
     } finally {
       conn?.disconnect()
     }
@@ -1305,6 +1800,16 @@ class DeviceListener(
     @JavascriptInterface
     fun setWakePaused(paused: Boolean) {
       this@DeviceListener.setWakePaused(paused)
+    }
+
+    @JavascriptInterface
+    fun setSpeakerIdEnabled(enabled: Boolean) {
+      this@DeviceListener.setSpeakerIdEnabled(enabled)
+    }
+
+    @JavascriptInterface
+    fun setCharacterNames(namesJson: String?) {
+      this@DeviceListener.setCharacterNames(namesJson)
     }
   }
 }

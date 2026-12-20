@@ -71,7 +71,7 @@
 - **Naming**: `camelCase` for internal, `PascalCase` for exported, standard Go acronym rules (`UUID`, `ID`, `URL`, `JSON`, `API`, `HTTP`). Use `CreateXxx` for constructors.
 - **Repositories**: Follow `documentation/repositories.md` (`Find`, `FindBy*`, `FindManyBy*`, `Save`, `Create`, `Update`, `Repository` struct, `*Repository` interface).
 - **REST API Handlers**: Follow `documentation/handlers.md` (`index`, `show`, `create`, `update`, `destroy`), `api.CreateRequest(c)`, `api.Success` / `api.Error` / `api.Errors`, and `snake_case` JSON payloads.
-- **Database**: Keep `-- sqlfluff dialect: mariadb` at the top of SQL files in `database/`. Use plural table names, UUID PKs, `snake_case` columns, and `created_at`, `updated_at`, `deleted_at` timestamps.
+- **Database**: Keep `-- sqlfluff dialect: mariadb` at the top of SQL files in `database/`. Use plural table names, `INT UNSIGNED AUTO_INCREMENT` PKs, `snake_case` columns, and `created_at`, `updated_at`, `deleted_at` timestamps.
 
 ## Agent Instructions
 - Always reuse or update existing functions, methods, and types when possible instead of creating duplicate variants.

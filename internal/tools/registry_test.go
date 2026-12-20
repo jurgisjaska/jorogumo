@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	dbtool "github.com/jurgisjaska/jorogumo/internal/database/tool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -21,14 +20,15 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 type stubToolRepo struct {
-	items map[uuid.UUID]dbtool.Tool
+	items  map[uint64]dbtool.Tool
+	nextID uint64
 }
 
 func newStubToolRepo() *stubToolRepo {
-	return &stubToolRepo{items: make(map[uuid.UUID]dbtool.Tool)}
+	return &stubToolRepo{items: make(map[uint64]dbtool.Tool)}
 }
 
-func (r *stubToolRepo) Find(id uuid.UUID) (*dbtool.Tool, error) {
+func (r *stubToolRepo) Find(id uint64) (*dbtool.Tool, error) {
 	t, ok := r.items[id]
 	if !ok {
 		return nil, ErrToolNotFound
@@ -55,8 +55,11 @@ func (r *stubToolRepo) FindAll() (dbtool.Tools, error) {
 }
 
 func (r *stubToolRepo) Create(entity *dbtool.Tool) error {
-	if entity.ID == uuid.Nil {
-		entity.ID = uuid.New()
+	if entity.ID == 0 {
+		r.nextID++
+		entity.ID = r.nextID
+	} else if entity.ID > r.nextID {
+		r.nextID = entity.ID
 	}
 	r.items[entity.ID] = *entity
 	return nil
@@ -67,7 +70,7 @@ func (r *stubToolRepo) Update(entity *dbtool.Tool) error {
 	return nil
 }
 
-func (r *stubToolRepo) RecordExecution(id uuid.UUID, calledAt time.Time, errMsg string) error {
+func (r *stubToolRepo) RecordExecution(id uint64, calledAt time.Time, errMsg string) error {
 	if t, ok := r.items[id]; ok {
 		t.CallCount++
 		t.LastCalledAt = &calledAt
@@ -81,7 +84,7 @@ func (r *stubToolRepo) RecordExecution(id uuid.UUID, calledAt time.Time, errMsg 
 	return nil
 }
 
-func (r *stubToolRepo) Delete(id uuid.UUID) error {
+func (r *stubToolRepo) Delete(id uint64) error {
 	delete(r.items, id)
 	return nil
 }

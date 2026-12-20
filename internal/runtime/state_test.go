@@ -278,3 +278,42 @@ func TestStateSpeechQueueVoiceAndSubscriptions(t *testing.T) {
 	assert.Equal(t, "Fresh utterance", persisted[0].utterance.Text)
 	assert.Empty(t, persisted[0].utterance.AudioURL)
 }
+
+func TestStateInteractionCharacterAttribution(t *testing.T) {
+	state := CreateState("local-mock")
+
+	// Activate J.A.R.V.I.S. and record an interaction without explicit character fields;
+	// RecordInteraction should capture J.A.R.V.I.S., not the later-activated character.
+	_, err := state.ActivateCharacter("jarvis")
+	require.NoError(t, err)
+	state.RecordInteraction(InteractionLog{
+		UserInput: "Run diagnostics",
+		Response:  "All systems nominal, sir.",
+	})
+
+	// Switch back to Rocky; previous interaction must retain J.A.R.V.I.S.
+	_, err = state.ActivateCharacter("rocky")
+	require.NoError(t, err)
+	state.RecordInteraction(InteractionLog{
+		UserInput: "Status?",
+		Response:  "Good good good!",
+	})
+
+	snap := state.Snapshot()
+	require.Len(t, snap.Interactions, 2)
+	assert.Equal(t, StarterJarvisID, snap.Interactions[0].CharacterID)
+	assert.Equal(t, "J.A.R.V.I.S.", snap.Interactions[0].CharacterName)
+	assert.Equal(t, StarterRockyID, snap.Interactions[1].CharacterID)
+	assert.Equal(t, "Rocky", snap.Interactions[1].CharacterName)
+
+	// Hydrating persisted interactions with only CharacterID resolves CharacterName from the library.
+	restarted := CreateState("local-mock")
+	restarted.LoadInteractions([]InteractionLog{
+		{CharacterID: StarterJarvisID, UserInput: "Hello", Response: "At your service, sir."},
+		{CharacterID: StarterTARSID, UserInput: "Humor?", Response: "75 percent."},
+	})
+	hydrated := restarted.Snapshot()
+	require.Len(t, hydrated.Interactions, 2)
+	assert.Equal(t, "J.A.R.V.I.S.", hydrated.Interactions[0].CharacterName)
+	assert.Equal(t, "TARS", hydrated.Interactions[1].CharacterName)
+}

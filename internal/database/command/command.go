@@ -1,10 +1,11 @@
 package command
 
 import (
+	"database/sql"
+	"fmt"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -24,8 +25,8 @@ const (
 type (
 	// Phrase represents a single trigger phrase row in command_phrases.
 	Phrase struct {
-		ID        uuid.UUID  `db:"id" json:"id"`
-		CommandID uuid.UUID  `db:"command_id" json:"command_id"`
+		ID        uint64     `db:"id" json:"id"`
+		CommandID uint64     `db:"command_id" json:"command_id"`
 		Phrase    string     `db:"phrase" json:"phrase"`
 		MatchMode string     `db:"match_mode" json:"match_mode"`
 		Order     int        `db:"phrase_order" json:"order"`
@@ -36,7 +37,7 @@ type (
 
 	// Command represents an instant pre-LLM voice/text command and its trigger phrases.
 	Command struct {
-		ID               uuid.UUID  `db:"id" json:"id"`
+		ID               uint64     `db:"id" json:"id"`
 		Name             string     `db:"name" json:"name"`
 		DisplayName      string     `db:"display_name" json:"display_name"`
 		Description      string     `db:"description" json:"description"`
@@ -59,13 +60,13 @@ type (
 
 	// CommandRepository defines persistence operations for Command entities.
 	CommandRepository interface {
-		Find(id uuid.UUID) (*Command, error)
+		Find(id uint64) (*Command, error)
 		FindByName(name string) (*Command, error)
 		FindAll() (Commands, error)
 		Create(entity *Command) error
 		Update(entity *Command) error
-		RecordMatch(id uuid.UUID, matchedAt time.Time) error
-		Delete(id uuid.UUID) error
+		RecordMatch(id uint64, matchedAt time.Time) error
+		Delete(id uint64) error
 	}
 
 	// Repository manages commands and command_phrases in MariaDB.
@@ -85,8 +86,8 @@ const commandSelectColumns = `
 	match_count, last_matched_at, created_at, updated_at, deleted_at
 `
 
-// Find fetches a single non-deleted Command by UUID along with its trigger phrases.
-func (r *Repository) Find(id uuid.UUID) (*Command, error) {
+// Find fetches a single non-deleted Command by ID along with its trigger phrases.
+func (r *Repository) Find(id uint64) (*Command, error) {
 	var item Command
 	err := r.database.Get(&item, `SELECT `+commandSelectColumns+` FROM commands WHERE id = ? AND deleted_at IS NULL`, id)
 	if err != nil {
@@ -133,9 +134,6 @@ func (r *Repository) FindAll() (Commands, error) {
 
 // Create persists a new Command and its trigger phrases transactionally.
 func (r *Repository) Create(entity *Command) error {
-	if entity.ID == uuid.Nil {
-		entity.ID = uuid.New()
-	}
 	if entity.CreatedAt.IsZero() {
 		entity.CreatedAt = time.Now().UTC()
 	}
@@ -146,19 +144,39 @@ func (r *Repository) Create(entity *Command) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	_, err = tx.NamedExec(`
-		INSERT INTO commands (
-			id, name, display_name, description, action_type,
-			is_builtin, is_enabled, reply_template, target_expression, target_tool_name,
-			match_count, last_matched_at, created_at
-		) VALUES (
-			:id, :name, :display_name, :description, :action_type,
-			:is_builtin, :is_enabled, :reply_template, :target_expression, :target_tool_name,
-			:match_count, :last_matched_at, :created_at
-		)
-	`, entity)
+	var res sql.Result
+	if entity.ID > 0 {
+		res, err = tx.NamedExec(`
+			INSERT INTO commands (
+				id, name, display_name, description, action_type,
+				is_builtin, is_enabled, reply_template, target_expression, target_tool_name,
+				match_count, last_matched_at, created_at
+			) VALUES (
+				:id, :name, :display_name, :description, :action_type,
+				:is_builtin, :is_enabled, :reply_template, :target_expression, :target_tool_name,
+				:match_count, :last_matched_at, :created_at
+			)
+		`, entity)
+	} else {
+		res, err = tx.NamedExec(`
+			INSERT INTO commands (
+				name, display_name, description, action_type,
+				is_builtin, is_enabled, reply_template, target_expression, target_tool_name,
+				match_count, last_matched_at, created_at
+			) VALUES (
+				:name, :display_name, :description, :action_type,
+				:is_builtin, :is_enabled, :reply_template, :target_expression, :target_tool_name,
+				:match_count, :last_matched_at, :created_at
+			)
+		`, entity)
+	}
 	if err != nil {
 		return err
+	}
+	if entity.ID == 0 {
+		if id, idErr := res.LastInsertId(); idErr == nil && id > 0 {
+			entity.ID = uint64(id)
+		}
 	}
 
 	if err := replacePhrasesTx(tx, entity); err != nil {
@@ -209,7 +227,7 @@ func (r *Repository) Update(entity *Command) error {
 }
 
 // RecordMatch increments match_count and updates last_matched_at for a matched command.
-func (r *Repository) RecordMatch(id uuid.UUID, matchedAt time.Time) error {
+func (r *Repository) RecordMatch(id uint64, matchedAt time.Time) error {
 	if matchedAt.IsZero() {
 		matchedAt = time.Now().UTC()
 	}
@@ -224,9 +242,9 @@ func (r *Repository) RecordMatch(id uuid.UUID, matchedAt time.Time) error {
 }
 
 // Delete soft-deletes a non-builtin command and frees its unique name.
-func (r *Repository) Delete(id uuid.UUID) error {
+func (r *Repository) Delete(id uint64) error {
 	now := time.Now().UTC()
-	suffix := "-deleted-" + id.String()[:8]
+	suffix := fmt.Sprintf("-deleted-%d", id)
 	_, err := r.database.Exec(`
 		UPDATE commands
 		SET is_enabled = 0,
@@ -242,7 +260,7 @@ func (r *Repository) hydratePhrases(items Commands) error {
 	if len(items) == 0 {
 		return nil
 	}
-	ids := make([]uuid.UUID, 0, len(items))
+	ids := make([]uint64, 0, len(items))
 	for _, c := range items {
 		ids = append(ids, c.ID)
 	}
@@ -260,7 +278,7 @@ func (r *Repository) hydratePhrases(items Commands) error {
 	if err := r.database.Select(&phrases, r.database.Rebind(query), args...); err != nil {
 		return err
 	}
-	byCmd := make(map[uuid.UUID][]Phrase)
+	byCmd := make(map[uint64][]Phrase)
 	for _, p := range phrases {
 		byCmd[p.CommandID] = append(byCmd[p.CommandID], p)
 	}
@@ -287,14 +305,10 @@ func replacePhrasesTx(tx *sqlx.Tx, entity *Command) error {
 		if mode == "" {
 			mode = MatchExact
 		}
-		id := p.ID
-		if id == uuid.Nil {
-			id = uuid.New()
-		}
 		_, err := tx.Exec(`
-			INSERT INTO command_phrases (id, command_id, phrase, match_mode, phrase_order, created_at)
-			VALUES (?, ?, ?, ?, ?, ?)
-		`, id, entity.ID, clean, mode, idx, now)
+			INSERT INTO command_phrases (command_id, phrase, match_mode, phrase_order, created_at)
+			VALUES (?, ?, ?, ?, ?)
+		`, entity.ID, clean, mode, idx, now)
 		if err != nil {
 			return err
 		}

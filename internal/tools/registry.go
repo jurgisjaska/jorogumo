@@ -8,11 +8,11 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jurgisjaska/jorogumo/internal/ai"
 	dbtool "github.com/jurgisjaska/jorogumo/internal/database/tool"
 )
@@ -51,6 +51,11 @@ type (
 		DisplayName() string
 		Category() string
 		StableID() string
+	}
+
+	// builtinParameters is optionally implemented by built-in Go tools that accept LLM arguments.
+	builtinParameters interface {
+		Parameters() []ToolParameter
 	}
 
 	// ToolParameter describes a typed input argument exposed to the LLM and Admin Test Runner.
@@ -149,7 +154,7 @@ func (r *Registry) Register(t Tool) {
 
 	displayName := name
 	category := "system"
-	id := uuid.New().String()
+	id := ""
 	if meta, ok := t.(builtinMetadata); ok {
 		if dn := strings.TrimSpace(meta.DisplayName()); dn != "" {
 			displayName = dn
@@ -162,8 +167,18 @@ func (r *Registry) Register(t Tool) {
 		}
 	}
 
+	var params []ToolParameter
+	if pt, ok := t.(builtinParameters); ok {
+		if defined := pt.Parameters(); len(defined) > 0 {
+			params = append([]ToolParameter(nil), defined...)
+		}
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if id == "" {
+		id = r.nextIDLocked()
+	}
 	r.entries[name] = &toolEntry{
 		handler: t,
 		config: ToolConfig{
@@ -176,6 +191,7 @@ func (r *Registry) Register(t Tool) {
 			IsBuiltin:      true,
 			IsEnabled:      true,
 			TimeoutSeconds: 5,
+			Parameters:     params,
 			UpdatedAt:      time.Now().UTC(),
 		},
 	}
@@ -202,9 +218,12 @@ func (r *Registry) Bootstrap() error {
 		cfg := entityToConfig(row)
 		seen[cfg.Name] = true
 		if existing, ok := r.entries[cfg.Name]; ok && existing.handler != nil {
-			// Built-in Go handler exists: preserve handler and apply persisted admin overrides & telemetry.
+			// Built-in Go handler exists: preserve handler, code-defined parameters, and apply persisted admin overrides & telemetry.
 			cfg.IsBuiltin = true
 			cfg.Kind = KindBuiltin
+			if len(existing.config.Parameters) > 0 {
+				cfg.Parameters = append([]ToolParameter(nil), existing.config.Parameters...)
+			}
 			existing.config = cfg
 			continue
 		}
@@ -274,7 +293,7 @@ func (r *Registry) List() []ToolConfig {
 	return out
 }
 
-// Get returns a tool configuration by UUID or name.
+// Get returns a tool configuration by ID or name.
 func (r *Registry) Get(idOrName string) (ToolConfig, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -297,13 +316,20 @@ func (r *Registry) Create(input ToolConfig) (ToolConfig, error) {
 		r.mu.Unlock()
 		return ToolConfig{}, ErrToolAlreadyExists
 	}
+	if cfg.ID == "" {
+		cfg.ID = r.nextIDLocked()
+	}
 	repo := r.repo
 	r.mu.Unlock()
 
 	if repo != nil {
 		entity := configToEntity(cfg)
+		entity.ID = 0
 		if err := repo.Create(&entity); err != nil {
 			return ToolConfig{}, err
+		}
+		if entity.ID > 0 {
+			cfg.ID = strconv.FormatUint(entity.ID, 10)
 		}
 	}
 
@@ -418,7 +444,7 @@ func (r *Registry) Delete(idOrName string) (string, error) {
 	r.mu.Unlock()
 
 	if repo != nil {
-		if parsedID, err := uuid.Parse(id); err == nil {
+		if parsedID, err := strconv.ParseUint(strings.TrimSpace(id), 10, 64); err == nil && parsedID > 0 {
 			if err := repo.Delete(parsedID); err != nil {
 				return "", err
 			}
@@ -509,7 +535,7 @@ func (r *Registry) executeInternal(ctx context.Context, name string, args map[st
 	r.mu.Unlock()
 
 	if repo != nil {
-		if parsedID, parseErr := uuid.Parse(cfg.ID); parseErr == nil {
+		if parsedID, parseErr := strconv.ParseUint(strings.TrimSpace(cfg.ID), 10, 64); parseErr == nil && parsedID > 0 {
 			if recErr := repo.RecordExecution(parsedID, now, errText); recErr != nil {
 				slog.Warn("failed recording tool execution telemetry", "tool", cfg.Name, "error", recErr)
 			}
@@ -629,9 +655,6 @@ func normalizeCustomTool(input ToolConfig, existingID string) (ToolConfig, error
 	}
 
 	id := strings.TrimSpace(existingID)
-	if id == "" {
-		id = uuid.New().String()
-	}
 
 	return ToolConfig{
 		ID:               id,
@@ -706,11 +729,18 @@ func cloneToolConfig(src ToolConfig) ToolConfig {
 	return cp
 }
 
-func configToEntity(cfg ToolConfig) dbtool.Tool {
-	id, err := uuid.Parse(cfg.ID)
-	if err != nil {
-		id = uuid.New()
+func (r *Registry) nextIDLocked() string {
+	var maxID uint64
+	for _, entry := range r.entries {
+		if n, err := strconv.ParseUint(strings.TrimSpace(entry.config.ID), 10, 64); err == nil && n > maxID {
+			maxID = n
+		}
 	}
+	return strconv.FormatUint(maxID+1, 10)
+}
+
+func configToEntity(cfg ToolConfig) dbtool.Tool {
+	id, _ := strconv.ParseUint(strings.TrimSpace(cfg.ID), 10, 64)
 	now := time.Now().UTC()
 	var lastErr *string
 	if strings.TrimSpace(cfg.LastError) != "" {
@@ -721,7 +751,6 @@ func configToEntity(cfg ToolConfig) dbtool.Tool {
 	params := make([]dbtool.Parameter, 0, len(cfg.Parameters))
 	for idx, p := range cfg.Parameters {
 		params = append(params, dbtool.Parameter{
-			ID:           uuid.New(),
 			ToolID:       id,
 			Name:         p.Name,
 			Type:         p.Type,
@@ -736,7 +765,6 @@ func configToEntity(cfg ToolConfig) dbtool.Tool {
 	headers := make([]dbtool.Header, 0, len(cfg.Headers))
 	for _, h := range cfg.Headers {
 		headers = append(headers, dbtool.Header{
-			ID:        uuid.New(),
 			ToolID:    id,
 			Name:      h.Name,
 			Value:     h.Value,
@@ -795,7 +823,7 @@ func entityToConfig(row dbtool.Tool) ToolConfig {
 	}
 
 	return ToolConfig{
-		ID:               row.ID.String(),
+		ID:               strconv.FormatUint(row.ID, 10),
 		Name:             row.Name,
 		DisplayName:      row.DisplayName,
 		Description:      row.Description,

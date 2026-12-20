@@ -13,9 +13,9 @@ Vue 3 (Composition API) + [Tabler.io](https://tabler.io/) admin dashboard for co
    make install-admin
    make run-admin
    ```
-3. Open `http://localhost:8202`.
+3. Open `http://localhost:8202` locally, or `http://mini.lan:8202` from other devices on your LAN.
 
-By default, Vite proxies `/admin/*`, `/status`, `/device`, and `/v1/*` to `http://localhost:8201`. Override `VITE_BRAIN_URL` (proxy target) or `VITE_API_BASE_URL` (direct API origin for production builds) if your Brain runs on another host/port.
+By default, Vite listens on all interfaces (`0.0.0.0:8202`), allows `mini.lan`, `*.lan`, and `*.local` hostnames (extendable via `VITE_ALLOWED_HOSTS`), and proxies `/admin/*`, `/status`, `/device`, and `/v1/*` to `http://127.0.0.1:8201`. Override `VITE_BRAIN_URL` (proxy target) or `VITE_API_BASE_URL` (direct API origin for production builds) if your Brain runs on another host/port.
 
 ## Production Build
 

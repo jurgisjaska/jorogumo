@@ -16,6 +16,7 @@ import {
 } from '@tabler/icons-vue'
 import RobotFace from '../components/RobotFace.vue'
 import { useJorogumo } from '../composables/useJorogumo'
+import type { InteractionLog } from '../types/jorogumo'
 
 const {
   character,
@@ -108,6 +109,17 @@ function formatTime(iso: string): string {
   } catch {
     return ''
   }
+}
+
+function resolveInteractionCharacterName(item: InteractionLog): string {
+  const explicit = (item.character_name ?? '').trim()
+  if (explicit) return explicit
+  const charId = (item.character_id ?? '').trim()
+  if (charId) {
+    const match = characters.value.find((c) => c.id === charId || c.slug === charId)
+    if (match?.name) return match.name
+  }
+  return 'Assistant'
 }
 
 function segmentFlowLabel(item: { expression: string; segments?: { expression: string }[] }): string {
@@ -494,8 +506,17 @@ function segmentFlowLabel(item: { expression: string; segments?: { expression: s
               >
                 <div class="row align-items-center g-2">
                   <div class="col text-break">
-                    <div><strong class="text-secondary">You:</strong> {{ item.user_input }}</div>
-                    <div class="mt-1"><strong>{{ character.name }}:</strong> {{ item.response }}</div>
+                    <div>
+                      <strong class="text-secondary">{{ item.speaker_name || 'You' }}:</strong>
+                      <span
+                        v-if="item.speaker_name && item.speaker_confidence"
+                        class="badge badge-sm bg-green-lt text-green ms-1 me-1"
+                      >
+                        {{ Math.round(item.speaker_confidence * 100) }}%
+                      </span>
+                      {{ item.user_input }}
+                    </div>
+                    <div class="mt-1"><strong>{{ resolveInteractionCharacterName(item) }}:</strong> {{ item.response }}</div>
                     <div class="d-flex flex-wrap align-items-center gap-2 mt-1 small text-secondary">
                       <span class="badge bg-azure-lt text-azure text-capitalize">{{ item.expression }}</span>
                       <span v-if="item.device_id" class="badge bg-teal-lt text-teal">

@@ -47,7 +47,7 @@ func (e *Engine) tryHandleDevCommand(ctx context.Context, rawMessage string) (*d
 	}
 
 	active := e.state.Character()
-	aliases := []string{active.Name, active.Slug}
+	aliases := characterSpeechAddressAliases(active)
 	match, ok := e.commands.Match(rawMessage, aliases)
 	if !ok || match.Command == nil {
 		return nil, false
@@ -80,10 +80,7 @@ func (e *Engine) tryHandleDevCommand(ctx context.Context, rawMessage string) (*d
 		}, true
 
 	case commands.ActionSwitchCharacter:
-		targetQuery := strings.TrimSpace(match.Argument)
-		targetQuery = strings.TrimPrefix(targetQuery, "the ")
-		targetQuery = strings.TrimPrefix(targetQuery, "character ")
-		targetQuery = strings.TrimSpace(targetQuery)
+		targetQuery := cleanSwitchTargetQuery(match.Argument)
 		if targetQuery == "" {
 			return nil, false
 		}
@@ -223,10 +220,87 @@ func compactAlphaNum(raw string) string {
 	return b.String()
 }
 
+var knownCharacterSTTAliases = map[string][]string{
+	"rocky":  {"rockie", "roki", "roky", "rocki", "raqui", "raki", "roccy", "rokie", "rokey", "rockey"},
+	"tars":   {"taurus", "tarus", "tauras", "tarrus", "tarz", "tares", "tarse", "taras", "torres", "tors", "tours", "tarez", "tarrs", "tarsus", "tarsis", "dars"},
+	"jarvis": {"jarves", "jarvus", "jarviss", "gervis", "charvis", "jarbas", "jarvas", "jarvish"},
+}
+
+func characterSpeechAddressAliases(cfg runtime.CharacterConfig) []string {
+	aliases := []string{cfg.Name, cfg.Slug}
+	for _, key := range []string{compactAlphaNum(cfg.Slug), compactAlphaNum(cfg.Name)} {
+		if key == "" {
+			continue
+		}
+		if extra, ok := knownCharacterSTTAliases[key]; ok {
+			aliases = append(aliases, extra...)
+			break
+		}
+	}
+	return aliases
+}
+
+func cleanSwitchTargetQuery(raw string) string {
+	cleaned := strings.TrimSpace(strings.ToLower(raw))
+	for {
+		before := cleaned
+		for _, prefix := range []string{"the ", "character ", "voice ", "back to ", "over to ", "to "} {
+			if strings.HasPrefix(cleaned, prefix) {
+				cleaned = strings.TrimSpace(strings.TrimPrefix(cleaned, prefix))
+			}
+		}
+		for _, suffix := range []string{" please", " now", " character", " voice", " mode", " for me"} {
+			if strings.HasSuffix(cleaned, suffix) {
+				cleaned = strings.TrimSpace(strings.TrimSuffix(cleaned, suffix))
+			}
+		}
+		if cleaned == before {
+			break
+		}
+	}
+	return cleaned
+}
+
+func consonantSkeleton(compact string) string {
+	if compact == "" {
+		return ""
+	}
+	var b strings.Builder
+	var prev rune
+	for i, r := range compact {
+		isVowel := r == 'a' || r == 'e' || r == 'i' || r == 'o' || r == 'u' || r == 'y'
+		if i == 0 || !isVowel {
+			if r != prev {
+				b.WriteRune(r)
+				prev = r
+			}
+		}
+	}
+	return b.String()
+}
+
+func samePhoneticInitial(a, b rune) bool {
+	if a == b {
+		return true
+	}
+	return (a == 't' && b == 'd') || (a == 'd' && b == 't') ||
+		(a == 'c' && b == 'k') || (a == 'k' && b == 'c') ||
+		(a == 'j' && b == 'g') || (a == 'g' && b == 'j')
+}
+
 func matchCharacterByQuery(chars []runtime.CharacterConfig, query string) (runtime.CharacterConfig, bool) {
-	needle := compactAlphaNum(query)
+	cleaned := cleanSwitchTargetQuery(query)
+	needle := compactAlphaNum(cleaned)
 	if needle == "" {
 		return runtime.CharacterConfig{}, false
+	}
+
+	rawWords := strings.Fields(cleaned)
+	words := make([]string, 0, len(rawWords))
+	for _, w := range rawWords {
+		if cw := compactAlphaNum(w); cw != "" {
+			words = append(words, cw)
+		}
 	}
 
 	// 1. Exact normalized match on slug or name (e.g. "jarvis" == "J.A.R.V.I.S.").
@@ -236,7 +310,27 @@ func matchCharacterByQuery(chars []runtime.CharacterConfig, query string) (runti
 		}
 	}
 
-	// 2. Prefix or substring match (e.g. "rocky the alien" or "jarv").
+	// 2. Known STT/phonetic alias match (e.g. "taurus" / "torres" -> "TARS", "jarvus" -> "J.A.R.V.I.S.").
+	for _, c := range chars {
+		for _, key := range []string{compactAlphaNum(c.Slug), compactAlphaNum(c.Name)} {
+			aliases, ok := knownCharacterSTTAliases[key]
+			if !ok {
+				continue
+			}
+			for _, alias := range aliases {
+				if needle == alias {
+					return c, true
+				}
+				for _, w := range words {
+					if w == alias {
+						return c, true
+					}
+				}
+			}
+		}
+	}
+
+	// 3. Prefix or substring match (e.g. "rocky the alien" or "jarv").
 	for _, c := range chars {
 		slug := compactAlphaNum(c.Slug)
 		name := compactAlphaNum(c.Name)
@@ -247,22 +341,70 @@ func matchCharacterByQuery(chars []runtime.CharacterConfig, query string) (runti
 		}
 	}
 
-	// 3. Light STT fuzzy match (edit distance <= 1 for short names, <= 2 for longer names, e.g. "rockie", "tarz", "jarvus").
+	probeTokens := make([]string, 0, len(words)+1)
+	probeTokens = append(probeTokens, needle)
+	for _, w := range words {
+		if w != needle {
+			probeTokens = append(probeTokens, w)
+		}
+	}
+
+	// 4. Phonetic consonant-skeleton match (e.g. "taurus" -> "trs" == "tars" -> "trs").
+	bestPhoneticIdx := -1
+	bestPhoneticDist := 99
+	for _, tok := range probeTokens {
+		if len(tok) < 3 {
+			continue
+		}
+		tokSkel := consonantSkeleton(tok)
+		if len(tokSkel) < 3 {
+			continue
+		}
+		tokFirst := []rune(tok)[0]
+		for i, c := range chars {
+			for _, cand := range []string{compactAlphaNum(c.Slug), compactAlphaNum(c.Name)} {
+				if len(cand) < 3 {
+					continue
+				}
+				if !samePhoneticInitial(tokFirst, []rune(cand)[0]) {
+					continue
+				}
+				if consonantSkeleton(cand) != tokSkel {
+					continue
+				}
+				d := levenshteinDistance(tok, cand)
+				if d <= 3 && d < bestPhoneticDist {
+					bestPhoneticDist = d
+					bestPhoneticIdx = i
+				}
+			}
+		}
+	}
+	if bestPhoneticIdx != -1 {
+		return chars[bestPhoneticIdx], true
+	}
+
+	// 5. Light STT fuzzy match (edit distance <= 1 for short names, <= 2 for longer names, e.g. "rockie", "tarz", "jarvus").
 	bestIdx := -1
 	bestDist := 99
-	for i, c := range chars {
-		for _, cand := range []string{compactAlphaNum(c.Slug), compactAlphaNum(c.Name)} {
-			if len(cand) < 3 {
-				continue
-			}
-			maxDist := 1
-			if len(cand) >= 5 {
-				maxDist = 2
-			}
-			d := levenshteinDistance(needle, cand)
-			if d <= maxDist && d < bestDist {
-				bestDist = d
-				bestIdx = i
+	for _, tok := range probeTokens {
+		if len(tok) < 3 {
+			continue
+		}
+		for i, c := range chars {
+			for _, cand := range []string{compactAlphaNum(c.Slug), compactAlphaNum(c.Name)} {
+				if len(cand) < 3 {
+					continue
+				}
+				maxDist := 1
+				if len(cand) >= 5 {
+					maxDist = 2
+				}
+				d := levenshteinDistance(tok, cand)
+				if d <= maxDist && d < bestDist {
+					bestDist = d
+					bestIdx = i
+				}
 			}
 		}
 	}

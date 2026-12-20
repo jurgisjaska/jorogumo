@@ -11,14 +11,14 @@ import (
 )
 
 const (
-	// voiceCloneSinglePassMaxChars keeps short 1-2 sentence cloned replies as one continuous
-	// audio clip so we avoid paying extra reference-audio conditioning overhead when total
-	// synthesis is already fast (~1.5s). Longer replies are pipelined by coalesced sentence
-	// chunks so playback begins in ~1.5-2.0s instead of waiting 5-12s for the whole paragraph.
-	voiceCloneSinglePassMaxChars = 110
-	voiceCloneFirstChunkMinChars = 28
-	voiceCloneFirstChunkMaxChars = 115
-	voiceCloneNextChunkMaxChars  = 155
+	// voiceCloneSinglePassMaxChars keeps typical 1-3 sentence cloned replies as one continuous
+	// audio clip so there are zero mid-reply chunk handoff pauses and consistent prosody across
+	// sentences. Longer paragraphs still pipeline by coalesced chunks, with Chunk 0 kept long
+	// enough (~75+ chars, ~4s+ of speech) so Chunk 1 finishes synthesizing before Chunk 0 ends.
+	voiceCloneSinglePassMaxChars = 220
+	voiceCloneFirstChunkMinChars = 75
+	voiceCloneFirstChunkMaxChars = 155
+	voiceCloneNextChunkMaxChars  = 185
 )
 
 // ToFXProfile converts a runtime.VoiceFXConfig into a tts.FXProfile.

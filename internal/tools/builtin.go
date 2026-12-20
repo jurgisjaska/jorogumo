@@ -17,10 +17,10 @@ import (
 )
 
 const (
-	StarterCurrentTimeID = "66666666-6666-6666-6666-666666666601"
-	StarterHostInfoID    = "66666666-6666-6666-6666-666666666602"
-	StarterBrainUptimeID = "66666666-6666-6666-6666-666666666603"
-	StarterDiskUsageID   = "66666666-6666-6666-6666-666666666604"
+	StarterCurrentTimeID = "1"
+	StarterHostInfoID    = "2"
+	StarterBrainUptimeID = "3"
+	StarterDiskUsageID   = "4"
 
 	maxToolOutputBytes = 16 * 1024
 )
@@ -114,8 +114,7 @@ func (t *DiskUsageTool) Execute(_ context.Context, _ map[string]any) (string, er
 		pct = float64(usedBytes) * 100 / float64(totalBytes)
 	}
 	return fmt.Sprintf(
-		"path=%s free_gb=%.1f used_gb=%.1f total_gb=%.1f used_pct=%.1f%%",
-		wd,
+		"free_gb=%.1f used_gb=%.1f total_gb=%.1f used_pct=%.1f%%",
 		float64(freeBytes)/gb,
 		float64(usedBytes)/gb,
 		float64(totalBytes)/gb,

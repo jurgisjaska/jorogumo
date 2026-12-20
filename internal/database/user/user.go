@@ -3,13 +3,12 @@ package user
 import (
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 )
 
 type (
 	User struct {
-		Id        *uuid.UUID `json:"id"`
+		Id        *uint64    `json:"id"`
 		Email     string     `json:"email"`
 		FirstName *string    `db:"first_name" json:"firstName"`
 		LastName  *string    `db:"last_name" json:"lastName"`

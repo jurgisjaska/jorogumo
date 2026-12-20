@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/jurgisjaska/jorogumo/internal/database/user"
 	echojwt "github.com/labstack/echo-jwt/v5"
 	"github.com/labstack/echo/v5"
@@ -16,7 +15,7 @@ import (
 func TestCreateTokenAndMiddleware(t *testing.T) {
 	const secret = "test-secret-key"
 
-	userID := uuid.New()
+	userID := uint64(1)
 	firstName := "Jane"
 	lastName := "Doe"
 	u := &user.User{
@@ -65,7 +64,7 @@ func TestCreateTokenAndMiddleware(t *testing.T) {
 }
 
 func TestCreateTokenWithNilNames(t *testing.T) {
-	userID := uuid.New()
+	userID := uint64(1)
 	u := &user.User{
 		Id:    &userID,
 		Email: "noname@example.com",

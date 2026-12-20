@@ -21,7 +21,9 @@ import (
 )
 
 const (
-	voiceCacheTTL = 20 * time.Second
+	voiceCacheTTL            = 20 * time.Second
+	cloneMaxInternalPause    = 420 * time.Millisecond
+	cloneTargetInternalPause = 300 * time.Millisecond
 )
 
 type (
@@ -270,7 +272,7 @@ func (s *Service) Synthesize(ctx context.Context, req SynthesizeRequest) ([]byte
 
 	payload := openAISpeechPayload{
 		Model:          model,
-		Input:          text,
+		Input:          ApplyTTSPronunciations(text),
 		Voice:          voice,
 		Speed:          speed,
 		ResponseFormat: "wav",
@@ -361,9 +363,14 @@ func (s *Service) Synthesize(ctx context.Context, req SynthesizeRequest) ([]byte
 
 	if len(audioBytes) >= 12 && string(audioBytes[0:4]) == "RIFF" {
 		audioBytes = TrimSilence(audioBytes)
+		if isCloneReq {
+			audioBytes = ClampInternalSilence(audioBytes, cloneMaxInternalPause, cloneTargetInternalPause)
+		}
 		if HasActiveFX(req.FX) {
 			processed, fxErr := ApplyFXWithEmotion(audioBytes, text, req.Expression, req.FX)
-			if fxErr == nil {
+			if fxErr != nil {
+				slog.Warn("audio FX post-processing skipped", "preset", req.FX.Preset, "error", fxErr)
+			} else {
 				audioBytes = processed
 				contentType = "audio/wav"
 			}

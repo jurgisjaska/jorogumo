@@ -11,6 +11,7 @@ import {
   IconRobot,
   IconSun,
   IconTools,
+  IconUsers,
   IconVolume,
 } from '@tabler/icons-vue'
 import { useJorogumo } from '../composables/useJorogumo'
@@ -20,6 +21,7 @@ const route = useRoute()
 const {
   character,
   characters,
+  snapshot,
   devices,
   tools,
   commands,
@@ -107,6 +109,12 @@ onUnmounted(() => {
           <span class="badge bg-purple-lt text-purple d-none d-md-inline-flex">
             Target: {{ resolveTargetName(selectedTargetDeviceId) }}
           </span>
+          <span
+            v-if="snapshot?.active_speaker?.name"
+            class="badge bg-green-lt text-green d-none d-lg-inline-flex"
+          >
+            Speaker: {{ snapshot.active_speaker.name }}
+          </span>
         </div>
 
         <div class="navbar-nav flex-row ms-auto align-items-center gap-2">
@@ -163,6 +171,22 @@ onUnmounted(() => {
                 </span>
                 <span class="nav-link-title">Character Library</span>
                 <span class="badge badge-sm bg-secondary-lt ms-2">{{ characters.length }}</span>
+              </RouterLink>
+            </li>
+
+            <li class="nav-item" :class="{ active: route.name === 'family' }">
+              <RouterLink to="/family" class="nav-link" :class="{ active: route.name === 'family' }">
+                <span class="nav-link-icon d-inline-block">
+                  <IconUsers :size="18" stroke-width="1.75" />
+                </span>
+                <span class="nav-link-title">Family &amp; Voices</span>
+                <span
+                  v-if="snapshot?.household?.length"
+                  class="badge badge-sm ms-2"
+                  :class="snapshot?.voice_id_ready ? 'bg-green-lt text-green' : 'bg-secondary-lt'"
+                >
+                  {{ snapshot.household.filter((m) => m.enrolled).length }}/{{ snapshot.household.length }}
+                </span>
               </RouterLink>
             </li>
 

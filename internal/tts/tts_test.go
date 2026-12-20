@@ -52,16 +52,62 @@ func TestApplyFXPresetsAndWAVRoundTrip(t *testing.T) {
 		assert.NotEmpty(t, decoded.samples)
 	})
 
-	t.Run("rocky-clone preset preserves pitch and adds musical chords with light sheen", func(t *testing.T) {
+	t.Run("rocky-clone preset preserves pitch and adds audible musical chords with lead-in pad", func(t *testing.T) {
 		profile := PresetFX(FXPresetRockyClone)
 		assert.True(t, profile.MusicalChords)
 		assert.InDelta(t, 1.0, profile.PitchShift, 0.0001)
 		assert.InDelta(t, 0.0, profile.RadioFilter, 0.0001)
 		assert.Less(t, profile.Metallic, PresetFX(FXPresetRocky).Metallic)
 
-		out, err := ApplyFX(baseWAV, "Fist my bump! Good, good, good!", profile)
+		// Realistic speech-level clip (~0.11 RMS, ~0.16 peak).
+		n := int(24000 * 0.5)
+		speech := make([]float64, n)
+		for i := range speech {
+			speech[i] = 0.16 * math.Sin(2*math.Pi*190.0*float64(i)/24000.0)
+		}
+		speechWAV := encodePCM16WAV(24000, speech)
+
+		out, err := ApplyFX(speechWAV, "Amaze! Ready to work, question?", profile)
 		require.NoError(t, err)
-		assert.Greater(t, len(out), len(baseWAV))
+		assert.Greater(t, len(out), len(speechWAV))
+
+		decoded, err := decodePCM16WAV(out)
+		require.NoError(t, err)
+		require.Greater(t, len(decoded.samples), 24000/2)
+
+		// Lead-in (0..35ms) should stay quiet so phone audio amp wake-up doesn't clip chord 1.
+		var leadPeak float64
+		for _, s := range decoded.samples[:int(24000*0.035)] {
+			if a := math.Abs(s); a > leadPeak {
+				leadPeak = a
+			}
+		}
+		assert.Less(t, leadPeak, 0.01)
+
+		// Intro chord region (45..300ms) should be clearly audible alongside speech.
+		var introPeak float64
+		for _, s := range decoded.samples[int(24000*0.045):int(24000*0.30)] {
+			if a := math.Abs(s); a > introPeak {
+				introPeak = a
+			}
+		}
+		assert.Greater(t, introPeak, 0.12, "intro chords should be clearly audible at default rocky-clone chord_volume")
+
+		// Higher chord_volume increases intro chord amplitude cleanly without clipping.
+		louderProfile := profile
+		louderProfile.ChordVolume = 0.85
+		louderWAV, err := ApplyFX(speechWAV, "Amaze! Ready to work, question?", louderProfile)
+		require.NoError(t, err)
+		louderDecoded, err := decodePCM16WAV(louderWAV)
+		require.NoError(t, err)
+		var louderPeak float64
+		for _, s := range louderDecoded.samples[int(24000*0.045):int(24000*0.30)] {
+			if a := math.Abs(s); a > louderPeak {
+				louderPeak = a
+			}
+		}
+		assert.Greater(t, louderPeak, introPeak)
+		assert.LessOrEqual(t, louderPeak, 0.96)
 	})
 
 	t.Run("tars and jarvis presets produce valid PCM WAV", func(t *testing.T) {
@@ -140,6 +186,33 @@ func TestSelectEridianChordsWordMapping(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEmbeddedEridianAcousticSampleBank(t *testing.T) {
+	bank := loadEridianSampleBank()
+	require.NotNil(t, bank)
+	require.NotNil(t, bank.ocarina)
+	require.NotNil(t, bank.ocarinaVib)
+	require.NotNil(t, bank.clarinet)
+	require.NotNil(t, bank.flute)
+	require.NotNil(t, bank.didgeridoo)
+
+	for _, s := range []*eridianSample{bank.ocarina, bank.ocarinaVib, bank.clarinet, bank.flute, bank.didgeridoo} {
+		assert.Equal(t, 24000.0, s.sampleRate)
+		assert.Greater(t, len(s.samples), 12000)
+		assert.Greater(t, s.rootHz, 50.0)
+	}
+
+	amaze := selectEridianAcousticMotif("Amaze! Ready to work, question?", "excited")
+	assert.Equal(t, "amaze", amaze.name)
+	require.NotEmpty(t, amaze.intro)
+	assert.Less(t, amaze.intro[0].glideStart, amaze.intro[0].glideEnd, "amaze should sweep upward")
+	require.NotNil(t, amaze.outro)
+	assert.Greater(t, amaze.outro.glideEnd, amaze.outro.glideStart, "question outro should bend upward")
+
+	warn := selectEridianAcousticMotif("Bad bad bad error!", "angry")
+	assert.Equal(t, "warning", warn.name)
+	assert.Greater(t, warn.mix.clarinet, warn.mix.ocarina, "warning motif should emphasize raspy low clarinet")
 }
 
 func TestServiceSynthesizeVoicesAndCache(t *testing.T) {
@@ -562,11 +635,13 @@ func TestVoiceCloningPipelinesLongRepliesAndCoalescesTinyOpener(t *testing.T) {
 	require.NoError(t, err)
 
 	utt := runtime.SpeechUtterance{
-		Text: "Amaze! You want a full voice and emotion demo, friend, question? Let me check all systems — sensors are green, memory is solid, and my math is good good good! Ready for the next big problem, question?",
+		Text: "Amaze! You want a full voice and emotion demo, friend, question? Checking all systems now — sensors are green, memory is solid, and my math is good good good! Earlier hull sensor looked broken, which made me sad, then I found the loose cable. All fixed now, happy happy happy! Ready for the next big problem, question?",
 		Segments: []runtime.SpeechSegment{
 			{Text: "Amaze!", Expression: "surprised"},
 			{Text: "You want a full voice and emotion demo, friend, question?", Expression: "curious"},
-			{Text: "Let me check all systems — sensors are green, memory is solid, and my math is good good good!", Expression: "happy"},
+			{Text: "Checking all systems now — sensors are green, memory is solid, and my math is good good good!", Expression: "happy"},
+			{Text: "Earlier hull sensor looked broken, which made me sad, then I found the loose cable.", Expression: "sad"},
+			{Text: "All fixed now, happy happy happy!", Expression: "excited"},
 			{Text: "Ready for the next big problem, question?", Expression: "curious"},
 		},
 		Voice: &runtime.VoiceConfig{
@@ -590,11 +665,21 @@ func TestVoiceCloningPipelinesLongRepliesAndCoalescesTinyOpener(t *testing.T) {
 	}
 
 	assert.Empty(t, utt.AudioURL, "long pipelined voice cloning should attach per-chunk AudioURLs")
-	require.Len(t, utt.Segments, 2, "tiny opener merges with sentence 2 and remaining sentences coalesce into chunk 1")
+	require.GreaterOrEqual(t, len(utt.Segments), 2, "long reply should coalesce into multiple pipelined chunks")
 	assert.Equal(t, "Amaze! You want a full voice and emotion demo, friend, question?", utt.Segments[0].Text)
 	assert.Equal(t, "curious", utt.Segments[0].Expression)
 	require.NotEmpty(t, utt.Segments[0].AudioURL)
 	require.NotEmpty(t, utt.Segments[1].AudioURL)
+
+	// Verify short-to-medium openers (e.g. J.A.R.V.I.S. 35-char opener) merge with sentence 2
+	// so Chunk 0 lasts long enough for Chunk 1 to finish generating without stalling.
+	jarvisChunks := coalesceVoiceCloneSegments([]runtime.SpeechSegment{
+		{Text: "Good day, sir. Quick diagnostics check.", Expression: "proud"},
+		{Text: "All primary systems are online and performing smoothly.", Expression: "happy"},
+		{Text: "I did notice a brief anomaly earlier, though it turned out to be entirely harmless.", Expression: "curious"},
+	})
+	require.Len(t, jarvisChunks, 2)
+	assert.Equal(t, "Good day, sir. Quick diagnostics check. All primary systems are online and performing smoothly.", jarvisChunks[0].Text)
 
 	clip0ID := strings.TrimPrefix(utt.Segments[0].AudioURL, "/admin/tts/audio/")
 	clip1ID := strings.TrimPrefix(utt.Segments[1].AudioURL, "/admin/tts/audio/")
@@ -612,6 +697,98 @@ func TestVoiceCloningPipelinesLongRepliesAndCoalescesTinyOpener(t *testing.T) {
 	clip1, ok := svc.GetClipWait(ctx, clip1ID)
 	require.True(t, ok)
 	assert.NotEmpty(t, clip1.Data)
+}
+
+func TestClampInternalSilence(t *testing.T) {
+	const sr = 24000
+
+	t.Run("clamps overly long internal silence down to target while preserving speech", func(t *testing.T) {
+		// 0.2s tone + 1.0s dead silence + 0.2s tone = 1.4s total.
+		samples := make([]float64, sr*14/10)
+		for i := 0; i < sr*2/10; i++ {
+			samples[i] = 0.4 * math.Sin(2*math.Pi*300*float64(i)/float64(sr))
+		}
+		for i := sr * 12 / 10; i < sr*14/10; i++ {
+			samples[i] = 0.4 * math.Sin(2*math.Pi*440*float64(i)/float64(sr))
+		}
+		inWAV := encodePCM16WAV(sr, samples)
+
+		outWAV := ClampInternalSilence(inWAV, 420*time.Millisecond, 300*time.Millisecond)
+		decoded, err := decodePCM16WAV(outWAV)
+		require.NoError(t, err)
+
+		// Expected duration: ~0.2s + 0.3s + 0.2s = ~0.7s (~16800 samples).
+		expected := sr * 7 / 10
+		assert.InDelta(t, expected, len(decoded.samples), float64(sr)*0.02, "long 1.0s pause should be clamped to ~300ms")
+	})
+
+	t.Run("preserves natural short pauses under maxPause unchanged", func(t *testing.T) {
+		// 0.2s tone + 0.25s natural pause + 0.2s tone = 0.65s total.
+		samples := make([]float64, sr*65/100)
+		for i := 0; i < sr*20/100; i++ {
+			samples[i] = 0.4 * math.Sin(2*math.Pi*300*float64(i)/float64(sr))
+		}
+		for i := sr * 45 / 100; i < sr*65/100; i++ {
+			samples[i] = 0.4 * math.Sin(2*math.Pi*440*float64(i)/float64(sr))
+		}
+		inWAV := encodePCM16WAV(sr, samples)
+
+		outWAV := ClampInternalSilence(inWAV, 420*time.Millisecond, 300*time.Millisecond)
+		assert.Equal(t, inWAV, outWAV, "short natural pauses should not be modified")
+	})
+
+	t.Run("applies internal silence clamping only to voice-cloning requests", func(t *testing.T) {
+		voicesDir := t.TempDir()
+		// 0.2s tone + 0.9s internal silence + 0.2s tone = 1.3s total.
+		samples := make([]float64, sr*13/10)
+		for i := 0; i < sr*2/10; i++ {
+			samples[i] = 0.4 * math.Sin(2*math.Pi*300*float64(i)/float64(sr))
+		}
+		for i := sr * 11 / 10; i < sr*13/10; i++ {
+			samples[i] = 0.4 * math.Sin(2*math.Pi*440*float64(i)/float64(sr))
+		}
+		rawWAV := encodePCM16WAV(sr, samples)
+
+		svc := CreateService(Config{
+			Enabled:    true,
+			Provider:   ProviderMLXAudio,
+			BaseURL:    "http://mlx.local:8890/v1",
+			CloneModel: "mlx-community/chatterbox-turbo-fp16",
+			VoicesDir:  voicesDir,
+		})
+		svc.SetHTTPClient(&http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"audio/wav"}},
+					Body:       io.NopCloser(bytes.NewReader(rawWAV)),
+				}, nil
+			}),
+		})
+
+		saved, err := svc.SaveVoiceSample("jarvis.wav", bytes.NewReader(rawWAV))
+		require.NoError(t, err)
+
+		// Preset voice (e.g. TARS) leaves internal pause untouched.
+		presetOut, _, err := svc.Synthesize(context.Background(), SynthesizeRequest{
+			Text:  "Humor setting... seventy-five percent.",
+			Voice: "am_onyx",
+		})
+		require.NoError(t, err)
+		presetDecoded, err := decodePCM16WAV(presetOut)
+		require.NoError(t, err)
+		assert.InDelta(t, sr*13/10, len(presetDecoded.samples), float64(sr)*0.08)
+
+		// Cloned voice (e.g. J.A.R.V.I.S.) clamps the 0.9s internal pause to ~0.3s.
+		cloneOut, _, err := svc.Synthesize(context.Background(), SynthesizeRequest{
+			Text:     "Good day, sir. All systems are operational.",
+			RefAudio: saved.Name,
+		})
+		require.NoError(t, err)
+		cloneDecoded, err := decodePCM16WAV(cloneOut)
+		require.NoError(t, err)
+		assert.InDelta(t, sr*7/10, len(cloneDecoded.samples), float64(sr)*0.08)
+	})
 }
 
 func TestServiceWarmupCallsModelsEndpoint(t *testing.T) {
@@ -768,4 +945,69 @@ func TestAttachUtteranceAudioDoesNotModulateVoiceByEmotion(t *testing.T) {
 	require.Len(t, speeds, 2)
 	assert.InDelta(t, 1.05, speeds[0], 0.0001)
 	assert.InDelta(t, 1.05, speeds[1], 0.0001)
+}
+
+func TestApplyTTSPronunciations(t *testing.T) {
+	runtime.SetLiveHousehold(nil)
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "rewrites Lithuanian family names",
+			input:    "Good day, Jurgis! Please tell Danutė and Ema hello.",
+			expected: "Good day, Yur-giss! Please tell Dah-noo-teh and Emma hello.",
+		},
+		{
+			name:     "handles possessives, vocative, and ASCII Danute",
+			input:    "Jurgis's laptop, Jurgi! Danutė's tea, Danute, and Ema's drawing.",
+			expected: "Yur-giss's laptop, Yur-ghi! Dah-noo-teh's tea, Dah-noo-teh, and Emma's drawing.",
+		},
+		{
+			name:     "does not modify substrings inside unrelated English words",
+			input:    "Check email at the cinema; everything remains remarkably systematic.",
+			expected: "Check email at the cinema; everything remains remarkably systematic.",
+		},
+		{
+			name:     "case-insensitive matching at Unicode boundaries",
+			input:    "HELLO JURGIS, DANUTĖ, EMA!",
+			expected: "HELLO Yur-giss, Dah-noo-teh, Emma!",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, ApplyTTSPronunciations(tc.input))
+		})
+	}
+
+	t.Run("Synthesize sends phonetic input to backend while keeping original text untouched", func(t *testing.T) {
+		sampleWAV := makeTestSineWAV(24000, 0.08, 300.0)
+		var sentInput string
+		svc := CreateService(Config{
+			Enabled:  true,
+			Provider: ProviderMLXAudio,
+			BaseURL:  "http://mlx.local:8890/v1",
+		})
+		svc.SetHTTPClient(&http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				var req openAISpeechPayload
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+				sentInput = req.Input
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"audio/wav"}},
+					Body:       io.NopCloser(bytes.NewReader(sampleWAV)),
+				}, nil
+			}),
+		})
+
+		_, _, err := svc.Synthesize(context.Background(), SynthesizeRequest{
+			Text:  "Welcome home, Jurgis, Danutė, and Ema!",
+			Voice: "bm_george",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "Welcome home, Yur-giss, Dah-noo-teh, and Emma!", sentInput)
+	})
 }

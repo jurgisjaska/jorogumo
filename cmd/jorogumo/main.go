@@ -23,6 +23,7 @@ import (
 	"github.com/jurgisjaska/jorogumo/internal/database/character"
 	dbcmd "github.com/jurgisjaska/jorogumo/internal/database/command"
 	"github.com/jurgisjaska/jorogumo/internal/database/conversation"
+	dbhousehold "github.com/jurgisjaska/jorogumo/internal/database/household"
 	"github.com/jurgisjaska/jorogumo/internal/database/message"
 	"github.com/jurgisjaska/jorogumo/internal/database/prompt"
 	"github.com/jurgisjaska/jorogumo/internal/database/speech"
@@ -34,7 +35,9 @@ import (
 	"github.com/jurgisjaska/jorogumo/internal/handlers/public"
 	v1 "github.com/jurgisjaska/jorogumo/internal/handlers/v1"
 	"github.com/jurgisjaska/jorogumo/internal/hardware"
+	"github.com/jurgisjaska/jorogumo/internal/household"
 	"github.com/jurgisjaska/jorogumo/internal/runtime"
+	"github.com/jurgisjaska/jorogumo/internal/speaker"
 	"github.com/jurgisjaska/jorogumo/internal/tools"
 	"github.com/jurgisjaska/jorogumo/internal/tts"
 	echojwt "github.com/labstack/echo-jwt/v5"
@@ -87,6 +90,7 @@ func main() {
 		slog.Warn("AI_PROVIDER is set to gemini, but AI_API_KEY / GEMINI_API_KEY is empty; chats will fail until a key is added to .env")
 	}
 	toolRegistry := tools.CreateDefaultRegistry()
+	toolRegistry.Register(tools.CreateCharacterInfoTool(state))
 	commandRegistry := commands.CreateDefaultRegistry()
 	hwController := hardware.CreateMockController("brain-virtual", hardware.Capabilities{
 		Display:  true,
@@ -123,6 +127,14 @@ func main() {
 		VoicesDir:     config.TTS.VoicesDir,
 	}).SetManager(ttsManager)
 
+	speakerService := speaker.CreateService(speaker.Config{
+		Enabled:    config.TTS.Enabled,
+		PythonPath: config.TTS.PythonPath,
+		ModelID:    config.TTS.CloneModel,
+	})
+	defer speakerService.Stop()
+	speakerService.StartAsync(ctx)
+
 	var charRepo character.CharacterRepository
 	var promptRepo prompt.PromptRepository
 	var convRepo conversation.ConversationRepository
@@ -130,6 +142,7 @@ func main() {
 	var speechRepo speech.SpeechRepository
 	var toolRepo dbtool.ToolRepository
 	var commandRepo dbcmd.CommandRepository
+	var householdRepo dbhousehold.HouseholdRepository
 	if database != nil {
 		charRepo = character.CreateCharacter(database)
 		promptRepo = prompt.CreatePrompt(database)
@@ -138,6 +151,12 @@ func main() {
 		speechRepo = speech.CreateSpeech(database)
 		toolRepo = dbtool.CreateTool(database)
 		commandRepo = dbcmd.CreateCommand(database)
+		householdRepo = dbhousehold.CreateHousehold(database)
+	}
+	householdService := household.CreateService(state, speakerService, "", "").
+		SetRepository(householdRepo)
+	if err := householdService.Bootstrap(); err != nil {
+		slog.Warn("household profile database bootstrap failed; using fallback family roster", "error", err)
 	}
 	if toolRepo != nil {
 		toolRegistry.SetRepository(toolRepo)
@@ -206,7 +225,8 @@ func main() {
 		SetAIRouter(aiRouter).
 		SetConversationService(convService).
 		SetToolRegistry(toolRegistry).
-		SetCommandRegistry(commandRegistry)
+		SetCommandRegistry(commandRegistry).
+		SetHouseholdService(householdService)
 
 	// group of public endpoints that do not require authentication
 	pg := e.Group("/public")

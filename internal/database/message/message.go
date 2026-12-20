@@ -1,11 +1,11 @@
 package message
 
 import (
+	"database/sql"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -19,8 +19,8 @@ const (
 type (
 	// ToolCall represents a single row in message_tool_calls.
 	ToolCall struct {
-		ID        uuid.UUID  `db:"id" json:"id"`
-		MessageID uuid.UUID  `db:"message_id" json:"message_id"`
+		ID        uint64     `db:"id" json:"id"`
+		MessageID uint64     `db:"message_id" json:"message_id"`
 		ToolName  string     `db:"tool_name" json:"tool_name"`
 		CallOrder int        `db:"call_order" json:"call_order"`
 		CreatedAt time.Time  `db:"created_at" json:"created_at"`
@@ -30,8 +30,8 @@ type (
 
 	// Message represents a single persisted turn inside a conversation with typed telemetry columns.
 	Message struct {
-		ID             uuid.UUID  `db:"id" json:"id"`
-		ConversationID uuid.UUID  `db:"conversation_id" json:"conversation_id"`
+		ID             uint64     `db:"id" json:"id"`
+		ConversationID uint64     `db:"conversation_id" json:"conversation_id"`
 		Role           string     `db:"role" json:"role"`
 		Content        string     `db:"content" json:"content"`
 		DeviceLabel    string     `db:"device_label" json:"device_label,omitempty"`
@@ -52,9 +52,9 @@ type (
 
 	// MessageRepository defines persistence operations for Message entities.
 	MessageRepository interface {
-		Find(id uuid.UUID) (*Message, error)
-		FindManyByConversationID(conversationID uuid.UUID, limit int) (Messages, error)
-		FindRecentByConversationID(conversationID uuid.UUID, limit int) (Messages, error)
+		Find(id uint64) (*Message, error)
+		FindManyByConversationID(conversationID uint64, limit int) (Messages, error)
+		FindRecentByConversationID(conversationID uint64, limit int) (Messages, error)
 		Create(entity *Message) error
 		Update(entity *Message) error
 	}
@@ -77,8 +77,8 @@ const messageSelectColumns = `
 	created_at, updated_at, deleted_at
 `
 
-// Find fetches a single non-deleted Message by UUID along with its tool calls.
-func (r *Repository) Find(id uuid.UUID) (*Message, error) {
+// Find fetches a single non-deleted Message by ID along with its tool calls.
+func (r *Repository) Find(id uint64) (*Message, error) {
 	var item Message
 	err := r.database.Get(&item, `SELECT `+messageSelectColumns+` FROM messages WHERE id = ? AND deleted_at IS NULL`, id)
 	if err != nil {
@@ -92,7 +92,7 @@ func (r *Repository) Find(id uuid.UUID) (*Message, error) {
 }
 
 // FindManyByConversationID fetches non-deleted messages for a conversation in chronological order.
-func (r *Repository) FindManyByConversationID(conversationID uuid.UUID, limit int) (Messages, error) {
+func (r *Repository) FindManyByConversationID(conversationID uint64, limit int) (Messages, error) {
 	var items Messages
 	var err error
 	if limit > 0 {
@@ -121,7 +121,7 @@ func (r *Repository) FindManyByConversationID(conversationID uuid.UUID, limit in
 }
 
 // FindRecentByConversationID returns the most recent N messages for a conversation in chronological order.
-func (r *Repository) FindRecentByConversationID(conversationID uuid.UUID, limit int) (Messages, error) {
+func (r *Repository) FindRecentByConversationID(conversationID uint64, limit int) (Messages, error) {
 	if limit <= 0 {
 		return r.FindManyByConversationID(conversationID, 0)
 	}
@@ -145,13 +145,6 @@ func (r *Repository) FindRecentByConversationID(conversationID uuid.UUID, limit 
 
 // Create persists a new Message and its tool calls in a transaction.
 func (r *Repository) Create(entity *Message) error {
-	if entity.ID == uuid.Nil {
-		if id, err := uuid.NewV7(); err == nil {
-			entity.ID = id
-		} else {
-			entity.ID = uuid.New()
-		}
-	}
 	if entity.CreatedAt.IsZero() {
 		entity.CreatedAt = time.Now().UTC()
 	}
@@ -162,19 +155,39 @@ func (r *Repository) Create(entity *Message) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	_, err = tx.NamedExec(`
-		INSERT INTO messages (
-			id, conversation_id, role, content,
-			device_label, expression, provider, model_name,
-			latency_ms, prompt_chars, error_message, created_at
-		) VALUES (
-			:id, :conversation_id, :role, :content,
-			:device_label, :expression, :provider, :model_name,
-			:latency_ms, :prompt_chars, :error_message, :created_at
-		)
-	`, entity)
+	var res sql.Result
+	if entity.ID > 0 {
+		res, err = tx.NamedExec(`
+			INSERT INTO messages (
+				id, conversation_id, role, content,
+				device_label, expression, provider, model_name,
+				latency_ms, prompt_chars, error_message, created_at
+			) VALUES (
+				:id, :conversation_id, :role, :content,
+				:device_label, :expression, :provider, :model_name,
+				:latency_ms, :prompt_chars, :error_message, :created_at
+			)
+		`, entity)
+	} else {
+		res, err = tx.NamedExec(`
+			INSERT INTO messages (
+				conversation_id, role, content,
+				device_label, expression, provider, model_name,
+				latency_ms, prompt_chars, error_message, created_at
+			) VALUES (
+				:conversation_id, :role, :content,
+				:device_label, :expression, :provider, :model_name,
+				:latency_ms, :prompt_chars, :error_message, :created_at
+			)
+		`, entity)
+	}
 	if err != nil {
 		return err
+	}
+	if entity.ID == 0 {
+		if id, idErr := res.LastInsertId(); idErr == nil && id > 0 {
+			entity.ID = uint64(id)
+		}
 	}
 
 	if err := replaceToolCallsTx(tx, entity.ID, entity.ToolsUsed, entity.CreatedAt); err != nil {
@@ -224,7 +237,7 @@ func (r *Repository) hydrateToolCalls(items Messages) error {
 	if len(items) == 0 {
 		return nil
 	}
-	ids := make([]uuid.UUID, 0, len(items))
+	ids := make([]uint64, 0, len(items))
 	for _, m := range items {
 		ids = append(ids, m.ID)
 	}
@@ -243,7 +256,7 @@ func (r *Repository) hydrateToolCalls(items Messages) error {
 	if err := r.database.Select(&calls, query, args...); err != nil {
 		return err
 	}
-	byMsg := make(map[uuid.UUID][]string, len(calls))
+	byMsg := make(map[uint64][]string, len(calls))
 	for _, c := range calls {
 		byMsg[c.MessageID] = append(byMsg[c.MessageID], c.ToolName)
 	}
@@ -255,7 +268,7 @@ func (r *Repository) hydrateToolCalls(items Messages) error {
 	return nil
 }
 
-func replaceToolCallsTx(tx *sqlx.Tx, messageID uuid.UUID, tools []string, now time.Time) error {
+func replaceToolCallsTx(tx *sqlx.Tx, messageID uint64, tools []string, now time.Time) error {
 	if _, err := tx.Exec(`DELETE FROM message_tool_calls WHERE message_id = ?`, messageID); err != nil {
 		return err
 	}
@@ -265,9 +278,9 @@ func replaceToolCallsTx(tx *sqlx.Tx, messageID uuid.UUID, tools []string, now ti
 			continue
 		}
 		_, err := tx.Exec(`
-			INSERT INTO message_tool_calls (id, message_id, tool_name, call_order, created_at)
-			VALUES (?, ?, ?, ?, ?)
-		`, uuid.New(), messageID, name, idx, now)
+			INSERT INTO message_tool_calls (message_id, tool_name, call_order, created_at)
+			VALUES (?, ?, ?, ?)
+		`, messageID, name, idx, now)
 		if err != nil {
 			return err
 		}

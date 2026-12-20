@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/google/uuid"
 	"github.com/jurgisjaska/jorogumo/internal/database/user"
 	echojwt "github.com/labstack/echo-jwt/v5"
 	"github.com/labstack/echo/v5"
@@ -16,9 +15,9 @@ const expire = 72
 
 // Claims represents the claims contained in a JWT token.
 type Claims struct {
-	Id    *uuid.UUID `json:"id"`
-	Email *string    `json:"email"`
-	Name  string     `json:"name"`
+	Id    *uint64 `json:"id"`
+	Email *string `json:"email"`
+	Name  string  `json:"name"`
 	jwt.RegisteredClaims
 }
 

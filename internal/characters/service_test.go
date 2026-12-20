@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/jurgisjaska/jorogumo/internal/database/character"
 	"github.com/jurgisjaska/jorogumo/internal/database/prompt"
 	"github.com/jurgisjaska/jorogumo/internal/hardware"
@@ -14,15 +13,16 @@ import (
 )
 
 type stubCharRepo struct {
-	items map[uuid.UUID]character.Character
-	order []uuid.UUID
+	items  map[uint64]character.Character
+	order  []uint64
+	nextID uint64
 }
 
 func newStubCharRepo() *stubCharRepo {
-	return &stubCharRepo{items: make(map[uuid.UUID]character.Character)}
+	return &stubCharRepo{items: make(map[uint64]character.Character)}
 }
 
-func (r *stubCharRepo) Find(id uuid.UUID) (*character.Character, error) {
+func (r *stubCharRepo) Find(id uint64) (*character.Character, error) {
 	c, ok := r.items[id]
 	if !ok {
 		return nil, runtime.ErrCharacterNotFound
@@ -61,8 +61,11 @@ func (r *stubCharRepo) FindAll() (character.Characters, error) {
 }
 
 func (r *stubCharRepo) Create(entity *character.Character) error {
-	if entity.ID == uuid.Nil {
-		entity.ID = uuid.New()
+	if entity.ID == 0 {
+		r.nextID++
+		entity.ID = r.nextID
+	} else if entity.ID > r.nextID {
+		r.nextID = entity.ID
 	}
 	if _, exists := r.items[entity.ID]; !exists {
 		r.order = append(r.order, entity.ID)
@@ -76,7 +79,7 @@ func (r *stubCharRepo) Update(entity *character.Character) error {
 	return nil
 }
 
-func (r *stubCharRepo) SetActive(id uuid.UUID) error {
+func (r *stubCharRepo) SetActive(id uint64) error {
 	for k, c := range r.items {
 		c.IsActive = k == id
 		r.items[k] = c
@@ -84,22 +87,23 @@ func (r *stubCharRepo) SetActive(id uuid.UUID) error {
 	return nil
 }
 
-func (r *stubCharRepo) Delete(id uuid.UUID) error {
+func (r *stubCharRepo) Delete(id uint64) error {
 	delete(r.items, id)
 	return nil
 }
 
 type stubPromptRepo struct {
-	items map[uuid.UUID]map[string]prompt.Prompt
+	items  map[uint64]map[string]prompt.Prompt
+	nextID uint64
 }
 
 func newStubPromptRepo() *stubPromptRepo {
-	return &stubPromptRepo{items: make(map[uuid.UUID]map[string]prompt.Prompt)}
+	return &stubPromptRepo{items: make(map[uint64]map[string]prompt.Prompt)}
 }
 
-func (r *stubPromptRepo) Find(id uuid.UUID) (*prompt.Prompt, error) { return nil, nil }
+func (r *stubPromptRepo) Find(id uint64) (*prompt.Prompt, error) { return nil, nil }
 
-func (r *stubPromptRepo) FindManyByCharacterID(characterID uuid.UUID) (prompt.Prompts, error) {
+func (r *stubPromptRepo) FindManyByCharacterID(characterID uint64) (prompt.Prompts, error) {
 	m := r.items[characterID]
 	out := make(prompt.Prompts, 0, len(m))
 	for _, p := range m {
@@ -111,12 +115,13 @@ func (r *stubPromptRepo) FindManyByCharacterID(characterID uuid.UUID) (prompt.Pr
 func (r *stubPromptRepo) Create(entity *prompt.Prompt) error { return nil }
 func (r *stubPromptRepo) Update(entity *prompt.Prompt) error { return nil }
 
-func (r *stubPromptRepo) UpsertByKey(characterID uuid.UUID, key, name, content string) error {
+func (r *stubPromptRepo) UpsertByKey(characterID uint64, key, name, content string) error {
 	if r.items[characterID] == nil {
 		r.items[characterID] = make(map[string]prompt.Prompt)
 	}
+	r.nextID++
 	r.items[characterID][key] = prompt.Prompt{
-		ID:          uuid.New(),
+		ID:          r.nextID,
 		CharacterID: characterID,
 		Name:        name,
 		Key:         key,

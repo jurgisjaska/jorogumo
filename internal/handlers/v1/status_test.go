@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/google/uuid"
 	"github.com/jurgisjaska/jorogumo/internal/api"
 	"github.com/jurgisjaska/jorogumo/internal/api/token"
 	"github.com/jurgisjaska/jorogumo/internal/database/user"
@@ -40,7 +39,7 @@ func TestV1StatusHandler(t *testing.T) {
 	})
 
 	t.Run("authorized with valid JWT", func(t *testing.T) {
-		id := uuid.New()
+		id := uint64(1)
 		signed, err := token.CreateToken(&user.User{Id: &id, Email: "user@example.com"}, secret)
 		require.NoError(t, err)
 

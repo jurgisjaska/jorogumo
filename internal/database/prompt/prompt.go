@@ -1,17 +1,17 @@
 package prompt
 
 import (
+	"database/sql"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 )
 
 type (
 	// Prompt represents a modular, editable prompt fragment associated with a character in character_prompts.
 	Prompt struct {
-		ID          uuid.UUID  `db:"id" json:"id"`
-		CharacterID uuid.UUID  `db:"character_id" json:"character_id"`
+		ID          uint64     `db:"id" json:"id"`
+		CharacterID uint64     `db:"character_id" json:"character_id"`
 		Name        string     `db:"name" json:"name"`
 		Key         string     `db:"prompt_key" json:"prompt_key"`
 		Content     string     `db:"content" json:"content"`
@@ -26,11 +26,11 @@ type (
 
 	// PromptRepository defines persistence operations for Prompt entities.
 	PromptRepository interface {
-		Find(id uuid.UUID) (*Prompt, error)
-		FindManyByCharacterID(characterID uuid.UUID) (Prompts, error)
+		Find(id uint64) (*Prompt, error)
+		FindManyByCharacterID(characterID uint64) (Prompts, error)
 		Create(entity *Prompt) error
 		Update(entity *Prompt) error
-		UpsertByKey(characterID uuid.UUID, key, name, content string) error
+		UpsertByKey(characterID uint64, key, name, content string) error
 	}
 
 	// Repository manages Prompt data in MariaDB.
@@ -44,8 +44,8 @@ func CreatePrompt(d *sqlx.DB) *Repository {
 	return &Repository{database: d}
 }
 
-// Find fetches a single non-deleted Prompt by UUID.
-func (r *Repository) Find(id uuid.UUID) (*Prompt, error) {
+// Find fetches a single non-deleted Prompt by ID.
+func (r *Repository) Find(id uint64) (*Prompt, error) {
 	var p Prompt
 	err := r.database.Get(&p, `SELECT * FROM character_prompts WHERE id = ? AND deleted_at IS NULL`, id)
 	if err != nil {
@@ -55,7 +55,7 @@ func (r *Repository) Find(id uuid.UUID) (*Prompt, error) {
 }
 
 // FindManyByCharacterID fetches all non-deleted prompts for a given character.
-func (r *Repository) FindManyByCharacterID(characterID uuid.UUID) (Prompts, error) {
+func (r *Repository) FindManyByCharacterID(characterID uint64) (Prompts, error) {
 	var items Prompts
 	err := r.database.Select(&items, `SELECT * FROM character_prompts WHERE character_id = ? AND deleted_at IS NULL ORDER BY created_at ASC`, characterID)
 	if err != nil {
@@ -66,18 +66,34 @@ func (r *Repository) FindManyByCharacterID(characterID uuid.UUID) (Prompts, erro
 
 // Create persists a new Prompt in the database.
 func (r *Repository) Create(entity *Prompt) error {
-	if entity.ID == uuid.Nil {
-		entity.ID = uuid.New()
-	}
 	if entity.CreatedAt.IsZero() {
 		entity.CreatedAt = time.Now().UTC()
 	}
 
-	_, err := r.database.NamedExec(`
-		INSERT INTO character_prompts (id, character_id, name, prompt_key, content, is_active, created_at)
-		VALUES (:id, :character_id, :name, :prompt_key, :content, :is_active, :created_at)
-	`, entity)
-	return err
+	var (
+		res sql.Result
+		err error
+	)
+	if entity.ID > 0 {
+		res, err = r.database.NamedExec(`
+			INSERT INTO character_prompts (id, character_id, name, prompt_key, content, is_active, created_at)
+			VALUES (:id, :character_id, :name, :prompt_key, :content, :is_active, :created_at)
+		`, entity)
+	} else {
+		res, err = r.database.NamedExec(`
+			INSERT INTO character_prompts (character_id, name, prompt_key, content, is_active, created_at)
+			VALUES (:character_id, :name, :prompt_key, :content, :is_active, :created_at)
+		`, entity)
+	}
+	if err != nil {
+		return err
+	}
+	if entity.ID == 0 {
+		if id, idErr := res.LastInsertId(); idErr == nil && id > 0 {
+			entity.ID = uint64(id)
+		}
+	}
+	return nil
 }
 
 // Update persists changes to an existing Prompt in the database.
@@ -98,21 +114,21 @@ func (r *Repository) Update(entity *Prompt) error {
 }
 
 // UpsertByKey creates or updates a prompt fragment for a character keyed by prompt_key.
-func (r *Repository) UpsertByKey(characterID uuid.UUID, key, name, content string) error {
+func (r *Repository) UpsertByKey(characterID uint64, key, name, content string) error {
 	now := time.Now().UTC()
 	if name == "" {
 		name = key
 	}
 
 	_, err := r.database.Exec(`
-		INSERT INTO character_prompts (id, character_id, name, prompt_key, content, is_active, created_at)
-		VALUES (?, ?, ?, ?, ?, 1, ?)
+		INSERT INTO character_prompts (character_id, name, prompt_key, content, is_active, created_at)
+		VALUES (?, ?, ?, ?, 1, ?)
 		ON DUPLICATE KEY UPDATE
 			name = VALUES(name),
 			content = VALUES(content),
 			is_active = 1,
 			deleted_at = NULL,
 			updated_at = ?
-	`, uuid.New(), characterID, name, key, content, now, now)
+	`, characterID, name, key, content, now, now)
 	return err
 }

@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/jurgisjaska/jorogumo/internal/api"
 	"github.com/jurgisjaska/jorogumo/internal/runtime"
+	"github.com/jurgisjaska/jorogumo/internal/speaker"
 	"github.com/jurgisjaska/jorogumo/internal/tts"
 	"github.com/labstack/echo/v5"
 )
@@ -203,25 +205,77 @@ func (h *Admin) sttTranscribe(c *echo.Context) error {
 
 	prompt := strings.TrimSpace(c.FormValue("prompt"))
 	if prompt == "" {
-		names := make([]string, 0, 8)
+		charNames := make([]string, 0, 8)
+		switchExamples := make([]string, 0, 12)
 		for _, ch := range h.state.Characters() {
 			if n := strings.TrimSpace(ch.Name); n != "" {
-				names = append(names, n)
+				charNames = append(charNames, n)
+				switchExamples = append(switchExamples, "switch to "+n, "change to "+n)
 			}
 		}
-		names = append(names, "Jorogumo", "change to", "switch to", "play demo", "talk demo")
-		prompt = strings.Join(names, ", ") + "."
+		var promptParts []string
+		if len(charNames) > 0 {
+			promptParts = append(promptParts, "Jorogumo assistants: "+strings.Join(charNames, ", ")+".")
+		}
+		if len(switchExamples) > 0 {
+			promptParts = append(promptParts, "Commands: "+strings.Join(switchExamples, ", ")+", play demo, talk demo, stop listening.")
+		}
+		if familyHints := runtime.HouseholdSTTHints(); len(familyHints) > 0 {
+			promptParts = append(promptParts, "Family: "+strings.Join(familyHints, ", ")+".")
+		}
+		prompt = strings.Join(promptParts, " ")
 	}
 
-	result, err := h.ttsService.Transcribe(c.Request().Context(), tts.TranscribeRequest{
-		Audio:    audioBytes,
-		Filename: fileHeader.Filename,
-		Language: lang,
-		Prompt:   prompt,
-	})
-	if err != nil {
-		return c.JSON(http.StatusBadGateway, api.Error(err.Error()))
+	type transcribeWithSpeakerResponse struct {
+		tts.TranscribeResult
+		SpeakerID         string  `json:"speaker_id,omitempty"`
+		SpeakerName       string  `json:"speaker_name,omitempty"`
+		SpeakerConfidence float64 `json:"speaker_confidence,omitempty"`
+		SpeakerEngine     string  `json:"speaker_engine,omitempty"`
 	}
 
-	return c.JSON(http.StatusOK, api.Success(result, api.CreateRequest(c)))
+	var (
+		sttRes   tts.TranscribeResult
+		sttErr   error
+		spkMatch speaker.MatchResult
+		wg       sync.WaitGroup
+	)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		sttRes, sttErr = h.ttsService.Transcribe(c.Request().Context(), tts.TranscribeRequest{
+			Audio:    audioBytes,
+			Filename: fileHeader.Filename,
+			Language: lang,
+			Prompt:   prompt,
+		})
+	}()
+
+	if h.household != nil && h.household.HasEnrolledSpeakers() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if m, err := h.household.Identify(c.Request().Context(), audioBytes, fileHeader.Filename); err == nil {
+				spkMatch = m
+			}
+		}()
+	}
+
+	wg.Wait()
+	if sttErr != nil {
+		return c.JSON(http.StatusBadGateway, api.Error(sttErr.Error()))
+	}
+
+	resp := transcribeWithSpeakerResponse{
+		TranscribeResult: sttRes,
+	}
+	if spkMatch.Matched {
+		resp.SpeakerID = spkMatch.MemberID
+		resp.SpeakerName = spkMatch.Name
+		resp.SpeakerConfidence = spkMatch.Confidence
+		resp.SpeakerEngine = spkMatch.Engine
+	}
+
+	return c.JSON(http.StatusOK, api.Success(resp, api.CreateRequest(c)))
 }

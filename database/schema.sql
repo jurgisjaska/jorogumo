@@ -19,7 +19,7 @@ SET FOREIGN_KEY_CHECKS = 1;
 --
 CREATE OR REPLACE TABLE users
 (
-    id         UUID         NOT NULL
+    id         INT UNSIGNED NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
     email      VARCHAR(128) NOT NULL,
     first_name VARCHAR(64)  NULL,
@@ -38,7 +38,7 @@ CREATE OR REPLACE TABLE users
 --
 CREATE OR REPLACE TABLE characters
 (
-    id                  UUID          NOT NULL
+    id                  INT UNSIGNED  NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
     name                VARCHAR(128)  NOT NULL,
     slug                VARCHAR(128)  NOT NULL,
@@ -61,9 +61,9 @@ CREATE OR REPLACE TABLE characters
 --
 CREATE OR REPLACE TABLE character_voices
 (
-    id                UUID          NOT NULL
+    id                INT UNSIGNED  NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
-    character_id      UUID          NOT NULL,
+    character_id      INT UNSIGNED  NOT NULL,
     enabled           BOOLEAN       NOT NULL DEFAULT TRUE,
     engine            VARCHAR(32)   NOT NULL DEFAULT 'tts',
     tts_voice         VARCHAR(128)  NOT NULL DEFAULT '',
@@ -94,9 +94,9 @@ CREATE OR REPLACE TABLE character_voices
 --
 CREATE OR REPLACE TABLE character_emotions
 (
-    id                 UUID          NOT NULL
+    id                 INT UNSIGNED  NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
-    character_id       UUID          NOT NULL,
+    character_id       INT UNSIGNED  NOT NULL,
     enabled            BOOLEAN       NOT NULL DEFAULT TRUE,
     expressiveness     DECIMAL(4, 2) NOT NULL DEFAULT 0.75,
     neutral_to_default BOOLEAN       NOT NULL DEFAULT TRUE,
@@ -115,14 +115,14 @@ CREATE OR REPLACE TABLE character_emotions
 --
 CREATE OR REPLACE TABLE character_emotion_remaps
 (
-    id                UUID        NOT NULL
+    id                INT UNSIGNED NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
-    character_id      UUID        NOT NULL,
-    source_expression VARCHAR(32) NOT NULL,
-    target_expression VARCHAR(32) NOT NULL,
-    created_at        TIMESTAMP   NOT NULL,
-    updated_at        TIMESTAMP   NULL ON UPDATE CURRENT_TIMESTAMP(),
-    deleted_at        TIMESTAMP   NULL,
+    character_id      INT UNSIGNED NOT NULL,
+    source_expression VARCHAR(32)  NOT NULL,
+    target_expression VARCHAR(32)  NOT NULL,
+    created_at        TIMESTAMP    NOT NULL,
+    updated_at        TIMESTAMP    NULL ON UPDATE CURRENT_TIMESTAMP(),
+    deleted_at        TIMESTAMP    NULL,
     CONSTRAINT character_emotion_remaps_uindex
         UNIQUE (character_id, source_expression),
     CONSTRAINT character_emotion_remaps_character_fk
@@ -134,9 +134,9 @@ CREATE OR REPLACE TABLE character_emotion_remaps
 --
 CREATE OR REPLACE TABLE character_prompts
 (
-    id           UUID         NOT NULL
+    id           INT UNSIGNED NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
-    character_id UUID         NOT NULL,
+    character_id INT UNSIGNED NOT NULL,
     name         VARCHAR(128) NOT NULL,
     prompt_key   VARCHAR(64)  NOT NULL,
     content      LONGTEXT     NOT NULL,
@@ -155,7 +155,7 @@ CREATE OR REPLACE TABLE character_prompts
 --
 CREATE OR REPLACE TABLE devices
 (
-    id            UUID         NOT NULL
+    id            INT UNSIGNED NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
     name          VARCHAR(128) NOT NULL,
     type          VARCHAR(32)  NOT NULL,
@@ -176,10 +176,10 @@ CREATE OR REPLACE TABLE devices
 --
 CREATE OR REPLACE TABLE conversations
 (
-    id                 UUID         NOT NULL
+    id                 INT UNSIGNED NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
-    character_id       UUID         NOT NULL,
-    device_id          UUID         NULL,
+    character_id       INT UNSIGNED NOT NULL,
+    device_id          INT UNSIGNED NULL,
     device_label       VARCHAR(128) NOT NULL DEFAULT '',
     title              VARCHAR(255) NULL,
     ended_at           TIMESTAMP    NULL,
@@ -200,9 +200,9 @@ CREATE OR REPLACE TABLE conversations
 --
 CREATE OR REPLACE TABLE messages
 (
-    id              UUID         NOT NULL
+    id              INT UNSIGNED NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
-    conversation_id UUID         NOT NULL,
+    conversation_id INT UNSIGNED NOT NULL,
     role            VARCHAR(32)  NOT NULL,
     content         LONGTEXT     NOT NULL,
     device_label    VARCHAR(128) NOT NULL DEFAULT '',
@@ -225,9 +225,9 @@ CREATE OR REPLACE TABLE messages
 --
 CREATE OR REPLACE TABLE message_tool_calls
 (
-    id         UUID         NOT NULL
+    id         INT UNSIGNED NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
-    message_id UUID         NOT NULL,
+    message_id INT UNSIGNED NOT NULL,
     tool_name  VARCHAR(128) NOT NULL,
     call_order INT          NOT NULL DEFAULT 0,
     created_at TIMESTAMP    NOT NULL,
@@ -243,10 +243,10 @@ CREATE OR REPLACE TABLE message_tool_calls
 --
 CREATE OR REPLACE TABLE speech_utterances
 (
-    id                  UUID            NOT NULL
+    id                  INT UNSIGNED    NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
     sequence_no         BIGINT UNSIGNED NOT NULL,
-    character_id        UUID            NULL,
+    character_id        INT UNSIGNED    NULL,
     text                LONGTEXT        NOT NULL,
     expression          VARCHAR(32)     NOT NULL DEFAULT 'idle',
     source              VARCHAR(64)     NOT NULL DEFAULT '',
@@ -274,15 +274,15 @@ CREATE OR REPLACE TABLE speech_utterances
 --
 CREATE OR REPLACE TABLE speech_segments
 (
-    id            UUID        NOT NULL
+    id            INT UNSIGNED NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
-    utterance_id  UUID        NOT NULL,
-    segment_order INT         NOT NULL DEFAULT 0,
-    text          TEXT        NOT NULL,
-    expression    VARCHAR(32) NOT NULL DEFAULT 'idle',
-    created_at    TIMESTAMP   NOT NULL,
-    updated_at    TIMESTAMP   NULL ON UPDATE CURRENT_TIMESTAMP(),
-    deleted_at    TIMESTAMP   NULL,
+    utterance_id  INT UNSIGNED NOT NULL,
+    segment_order INT          NOT NULL DEFAULT 0,
+    text          TEXT         NOT NULL,
+    expression    VARCHAR(32)  NOT NULL DEFAULT 'idle',
+    created_at    TIMESTAMP    NOT NULL,
+    updated_at    TIMESTAMP    NULL ON UPDATE CURRENT_TIMESTAMP(),
+    deleted_at    TIMESTAMP    NULL,
     INDEX speech_segments_utterance_order_idx (utterance_id, segment_order),
     CONSTRAINT speech_segments_utterance_fk
         FOREIGN KEY (utterance_id) REFERENCES speech_utterances (id) ON DELETE CASCADE
@@ -293,7 +293,7 @@ CREATE OR REPLACE TABLE speech_segments
 --
 CREATE OR REPLACE TABLE tools
 (
-    id                 UUID            NOT NULL
+    id                 INT UNSIGNED    NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
     name               VARCHAR(128)    NOT NULL,
     display_name       VARCHAR(128)    NOT NULL,
@@ -322,9 +322,9 @@ CREATE OR REPLACE TABLE tools
 --
 CREATE OR REPLACE TABLE tool_parameters
 (
-    id            UUID         NOT NULL
+    id            INT UNSIGNED NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
-    tool_id       UUID         NOT NULL,
+    tool_id       INT UNSIGNED NOT NULL,
     param_name    VARCHAR(64)  NOT NULL,
     param_type    VARCHAR(32)  NOT NULL DEFAULT 'string',
     description   VARCHAR(255) NOT NULL DEFAULT '',
@@ -346,9 +346,9 @@ CREATE OR REPLACE TABLE tool_parameters
 --
 CREATE OR REPLACE TABLE tool_headers
 (
-    id           UUID          NOT NULL
+    id           INT UNSIGNED  NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
-    tool_id      UUID          NOT NULL,
+    tool_id      INT UNSIGNED  NOT NULL,
     header_name  VARCHAR(128)  NOT NULL,
     header_value VARCHAR(1024) NOT NULL DEFAULT '',
     created_at   TIMESTAMP     NOT NULL,
@@ -365,7 +365,7 @@ CREATE OR REPLACE TABLE tool_headers
 --
 CREATE OR REPLACE TABLE commands
 (
-    id                UUID            NOT NULL
+    id                INT UNSIGNED    NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
     name              VARCHAR(128)    NOT NULL,
     display_name      VARCHAR(128)    NOT NULL,
@@ -390,9 +390,9 @@ CREATE OR REPLACE TABLE commands
 --
 CREATE OR REPLACE TABLE command_phrases
 (
-    id           UUID         NOT NULL
+    id           INT UNSIGNED NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
-    command_id   UUID         NOT NULL,
+    command_id   INT UNSIGNED NOT NULL,
     phrase       VARCHAR(255) NOT NULL,
     match_mode   VARCHAR(16)  NOT NULL DEFAULT 'exact',
     phrase_order INT          NOT NULL DEFAULT 0,
@@ -407,11 +407,56 @@ CREATE OR REPLACE TABLE command_phrases
 );
 
 --
+-- household_members
+--
+CREATE OR REPLACE TABLE household_members
+(
+    id               INT UNSIGNED NOT NULL AUTO_INCREMENT
+        PRIMARY KEY,
+    slug             VARCHAR(128) NOT NULL,
+    name             VARCHAR(128) NOT NULL,
+    role             VARCHAR(255) NOT NULL DEFAULT '',
+    pronunciation    VARCHAR(128) NOT NULL DEFAULT '',
+    tts_phonetic     VARCHAR(128) NOT NULL DEFAULT '',
+    tts_forms_json   LONGTEXT     NOT NULL DEFAULT '{}',
+    stt_aliases_json TEXT         NOT NULL DEFAULT '[]',
+    movie_notes      TEXT         NOT NULL DEFAULT '',
+    speaker_engine   VARCHAR(64)  NOT NULL DEFAULT '',
+    centroid_json    LONGTEXT     NULL,
+    member_order     INT          NOT NULL DEFAULT 0,
+    created_at       TIMESTAMP    NOT NULL,
+    updated_at       TIMESTAMP    NULL ON UPDATE CURRENT_TIMESTAMP(),
+    deleted_at       TIMESTAMP    NULL,
+    CONSTRAINT household_members_slug_uindex
+        UNIQUE (slug)
+);
+
+--
+-- household_voice_samples
+--
+CREATE OR REPLACE TABLE household_voice_samples
+(
+    id             INT UNSIGNED  NOT NULL AUTO_INCREMENT
+        PRIMARY KEY,
+    member_id      INT UNSIGNED  NOT NULL,
+    filename       VARCHAR(255)  NOT NULL,
+    duration_sec   DECIMAL(8, 3) NOT NULL DEFAULT 0.000,
+    engine         VARCHAR(64)   NOT NULL DEFAULT '',
+    embedding_json LONGTEXT      NULL,
+    created_at     TIMESTAMP     NOT NULL,
+    updated_at     TIMESTAMP     NULL ON UPDATE CURRENT_TIMESTAMP(),
+    deleted_at     TIMESTAMP     NULL,
+    INDEX household_voice_samples_member_idx (member_id, created_at),
+    CONSTRAINT household_voice_samples_member_fk
+        FOREIGN KEY (member_id) REFERENCES household_members (id) ON DELETE CASCADE
+);
+
+--
 -- settings
 --
 CREATE OR REPLACE TABLE settings
 (
-    id            UUID         NOT NULL
+    id            INT UNSIGNED NOT NULL AUTO_INCREMENT
         PRIMARY KEY,
     setting_key   VARCHAR(128) NOT NULL,
     setting_value VARCHAR(512) NOT NULL,

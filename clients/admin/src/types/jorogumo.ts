@@ -146,6 +146,11 @@ export interface DeviceHeartbeat {
 
 export interface InteractionLog {
   timestamp: string
+  character_id?: string
+  character_name?: string
+  speaker_id?: string
+  speaker_name?: string
+  speaker_confidence?: number
   device_id?: string
   user_input: string
   response: string
@@ -155,6 +160,64 @@ export interface InteractionLog {
   provider?: string
   model?: string
   latency_ms: number
+}
+
+export interface HouseholdVoiceSample {
+  id: string
+  filename: string
+  url: string
+  duration_sec: number
+  engine?: string
+  created_at: string
+}
+
+export interface HouseholdMember {
+  id: string
+  slug?: string
+  name: string
+  role: string
+  pronunciation?: string
+  tts_phonetic?: string
+  tts_forms?: Record<string, string>
+  stt_aliases?: string[]
+  movie_notes?: string
+  enrolled: boolean
+  sample_count: number
+  samples?: HouseholdVoiceSample[]
+}
+
+export interface ActiveSpeaker {
+  member_id?: string
+  name: string
+  confidence?: number
+  engine?: string
+  detected_at: string
+}
+
+export interface SpeakerEngineStatus {
+  enabled: boolean
+  available: boolean
+  engine: string
+  model?: string
+  error?: string
+}
+
+export interface HouseholdOverview {
+  members: HouseholdMember[]
+  active_speaker?: ActiveSpeaker
+  voice_id_ready: boolean
+  speaker_engine: SpeakerEngineStatus
+}
+
+export interface SpeakerMatchResult {
+  matched: boolean
+  member_id?: string
+  name?: string
+  confidence: number
+  margin?: number
+  engine: string
+  latency_ms?: number
+  scores?: Record<string, number>
 }
 
 export interface SpeechSegment {
@@ -193,6 +256,9 @@ export interface Snapshot {
   started_at: string
   character: CharacterConfig
   characters: CharacterConfig[]
+  household?: HouseholdMember[]
+  active_speaker?: ActiveSpeaker
+  voice_id_ready?: boolean
   devices: DeviceHeartbeat[]
   interactions: InteractionLog[]
   speech: SpeechState

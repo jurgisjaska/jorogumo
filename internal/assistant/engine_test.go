@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jurgisjaska/jorogumo/internal/ai"
 	"github.com/jurgisjaska/jorogumo/internal/conversations"
 	"github.com/jurgisjaska/jorogumo/internal/database/conversation"
@@ -29,6 +28,34 @@ func (p stubProvider) Generate(_ context.Context, req ai.Request) (ai.Response, 
 		Content:  p.reply,
 		Provider: p.Name(),
 		Model:    req.Model,
+	}, nil
+}
+
+type toolCallProvider struct {
+	call         ai.ToolCall
+	onToolOutput func(string)
+}
+
+func (p *toolCallProvider) Name() string { return "stub-tools" }
+
+func (p *toolCallProvider) Generate(_ context.Context, req ai.Request) (ai.Response, error) {
+	if len(req.Messages) > 0 && req.Messages[len(req.Messages)-1].Role == ai.RoleTool {
+		out := req.Messages[len(req.Messages)-1].Content
+		if p.onToolOutput != nil {
+			p.onToolOutput(out)
+		}
+		return ai.Response{
+			Content:    "Loaded info: " + out,
+			Expression: hardware.ExpressionHappy,
+			Provider:   p.Name(),
+			Model:      req.Model,
+		}, nil
+	}
+	return ai.Response{
+		Expression: hardware.ExpressionThinking,
+		ToolCalls:  []ai.ToolCall{p.call},
+		Provider:   p.Name(),
+		Model:      req.Model,
 	}, nil
 }
 
@@ -80,6 +107,35 @@ func TestEngineChatAndToolExecution(t *testing.T) {
 		assert.Equal(t, []string{"current_time"}, resp.ToolsUsed)
 		assert.Contains(t, resp.Reply, "utc=")
 		assert.Equal(t, "happy", resp.Expression)
+	})
+
+	t.Run("tool invocation executes character_info tool with arguments", func(t *testing.T) {
+		charState := runtime.CreateState("gemini-2.5-flash")
+		charReg := tools.CreateDefaultRegistry()
+		charReg.Register(tools.CreateCharacterInfoTool(charState))
+
+		var toolOutput string
+		charProvider := &toolCallProvider{
+			call: ai.ToolCall{
+				ID:        "call-char-1",
+				Name:      "character_info",
+				Arguments: map[string]any{"character": "jarvis"},
+			},
+			onToolOutput: func(out string) {
+				toolOutput = out
+			},
+		}
+		charEngine := CreateEngine(charProvider, charReg, hw, charState)
+
+		resp, err := charEngine.Chat(context.Background(), ChatRequest{
+			DeviceID: "admin-dashboard",
+			Message:  "Tell me about Jarvis.",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"character_info"}, resp.ToolsUsed)
+		assert.Contains(t, toolOutput, "name=J.A.R.V.I.S.")
+		assert.Contains(t, toolOutput, "slug=jarvis")
+		assert.Contains(t, resp.Reply, "J.A.R.V.I.S.")
 	})
 
 	t.Run("respects disabled voice config without enqueueing speech", func(t *testing.T) {
@@ -226,6 +282,10 @@ func TestEngineDevCommands(t *testing.T) {
 			{input: "change to tars", expectedName: "TARS", replyContain: "TARS online"},
 			{input: "Change to Jarvis!", expectedName: "J.A.R.V.I.S.", replyContain: "Good day, sir"},
 			{input: "please switch to rockie", expectedName: "Rocky", replyContain: "Amaze!"},
+			{input: "switch to Taurus", expectedName: "TARS", replyContain: "TARS online"},
+			{input: "Hey Taurus, switch to Rocky please", expectedName: "Rocky", replyContain: "Amaze!"},
+			{input: "Hey Rocky, switch back to Torres now", expectedName: "TARS", replyContain: "TARS online"},
+			{input: "switch voice to jarvus please", expectedName: "J.A.R.V.I.S.", replyContain: "Good day, sir"},
 		}
 
 		for _, tc := range cases {
@@ -366,8 +426,8 @@ func TestEngineDevCommands(t *testing.T) {
 	})
 
 	t.Run("persists conversation turns and restores context + interactions after restart", func(t *testing.T) {
-		convRepo := &memConvRepo{items: make(map[uuid.UUID]conversation.Conversation)}
-		msgRepo := &memMsgRepo{items: make(map[uuid.UUID]message.Messages)}
+		convRepo := &memConvRepo{items: make(map[uint64]conversation.Conversation)}
+		msgRepo := &memMsgRepo{items: make(map[uint64]message.Messages)}
 		convSvc := conversations.CreateService(convRepo, msgRepo)
 
 		state1 := runtime.CreateState("gemini-3.5-flash-lite")
@@ -395,6 +455,8 @@ func TestEngineDevCommands(t *testing.T) {
 		// Admin Assistant Log is hydrated immediately on startup.
 		require.Len(t, state2.Snapshot().Interactions, 1)
 		assert.Equal(t, "Remember my name is Jurgis", state2.Snapshot().Interactions[0].UserInput)
+		assert.Equal(t, runtime.StarterRockyID, state2.Snapshot().Interactions[0].CharacterID)
+		assert.Equal(t, "Rocky", state2.Snapshot().Interactions[0].CharacterName)
 
 		// Next turn receives the persisted history from before the restart.
 		_, err = eng2.Chat(context.Background(), ChatRequest{
@@ -407,14 +469,83 @@ func TestEngineDevCommands(t *testing.T) {
 		assert.Equal(t, "Nice to meet you, Jurgis!", restartedMessages[1].Content)
 		assert.Equal(t, "What is my name?", restartedMessages[2].Content)
 	})
+
+	t.Run("preserves responding character name in assistant logs across switches and restarts", func(t *testing.T) {
+		convRepo := &memConvRepo{items: make(map[uint64]conversation.Conversation)}
+		msgRepo := &memMsgRepo{items: make(map[uint64]message.Messages)}
+		convSvc := conversations.CreateService(convRepo, msgRepo)
+
+		state1 := runtime.CreateState("gemini-3.5-flash-lite")
+		_, err := state1.ActivateCharacter("jarvis")
+		require.NoError(t, err)
+
+		eng1 := CreateEngine(stubProvider{reply: "At your service, sir."}, tools.CreateDefaultRegistry(), hw, state1)
+		eng1.SetConversationService(convSvc)
+
+		_, err = eng1.Chat(context.Background(), ChatRequest{
+			DeviceID: "android-kiosk-1",
+			Message:  "Good morning Jarvis",
+		})
+		require.NoError(t, err)
+
+		// Switch active character back to Rocky.
+		_, err = state1.ActivateCharacter("rocky")
+		require.NoError(t, err)
+
+		// Live Assistant Log must still attribute the earlier reply to J.A.R.V.I.S.
+		liveLogs := state1.Snapshot().Interactions
+		require.Len(t, liveLogs, 1)
+		assert.Equal(t, runtime.StarterJarvisID, liveLogs[0].CharacterID)
+		assert.Equal(t, "J.A.R.V.I.S.", liveLogs[0].CharacterName)
+
+		// Simulated restart where Rocky is active by default still hydrates J.A.R.V.I.S. on that log entry.
+		state2 := runtime.CreateState("gemini-3.5-flash-lite")
+		eng2 := CreateEngine(stubProvider{reply: "Amaze!"}, tools.CreateDefaultRegistry(), hw, state2)
+		eng2.SetConversationService(convSvc)
+		require.NoError(t, eng2.BootstrapHistory())
+
+		restartedLogs := state2.Snapshot().Interactions
+		require.Len(t, restartedLogs, 1)
+		assert.Equal(t, "Rocky", state2.Character().Name)
+		assert.Equal(t, runtime.StarterJarvisID, restartedLogs[0].CharacterID)
+		assert.Equal(t, "J.A.R.V.I.S.", restartedLogs[0].CharacterName)
+	})
+
+	t.Run("injects Lithuanian family context and movie dynamics into system prompt per character", func(t *testing.T) {
+		st := runtime.CreateState("local-mock")
+
+		rockyPrompt := buildSystemPrompt(st.Character())
+		assert.Contains(t, rockyPrompt, "Jurgis")
+		assert.Contains(t, rockyPrompt, "Danutė")
+		assert.Contains(t, rockyPrompt, "Ema")
+		assert.Contains(t, rockyPrompt, "Project Hail Mary")
+		assert.Contains(t, rockyPrompt, "Small human Ema")
+
+		jarvis, err := st.ActivateCharacter("jarvis")
+		require.NoError(t, err)
+		jarvisPrompt := buildSystemPrompt(jarvis)
+		assert.Contains(t, jarvisPrompt, "Jurgis")
+		assert.Contains(t, jarvisPrompt, "Danutė")
+		assert.Contains(t, jarvisPrompt, "Miss Ema")
+		assert.Contains(t, jarvisPrompt, "Pepper Potts")
+
+		tars, err := st.ActivateCharacter("tars")
+		require.NoError(t, err)
+		tarsPrompt := buildSystemPrompt(tars)
+		assert.Contains(t, tarsPrompt, "Jurgis")
+		assert.Contains(t, tarsPrompt, "Danutė")
+		assert.Contains(t, tarsPrompt, "Ema")
+		assert.Contains(t, tarsPrompt, "Interstellar")
+	})
 }
 
 type memConvRepo struct {
-	items map[uuid.UUID]conversation.Conversation
-	order []uuid.UUID
+	items  map[uint64]conversation.Conversation
+	order  []uint64
+	nextID uint64
 }
 
-func (r *memConvRepo) Find(id uuid.UUID) (*conversation.Conversation, error) {
+func (r *memConvRepo) Find(id uint64) (*conversation.Conversation, error) {
 	c, ok := r.items[id]
 	if !ok || c.DeletedAt != nil {
 		return nil, conversations.ErrConversationNotFound
@@ -422,7 +553,7 @@ func (r *memConvRepo) Find(id uuid.UUID) (*conversation.Conversation, error) {
 	return &c, nil
 }
 
-func (r *memConvRepo) FindLatestByCharacterID(characterID uuid.UUID) (*conversation.Conversation, error) {
+func (r *memConvRepo) FindLatestByCharacterID(characterID uint64) (*conversation.Conversation, error) {
 	for i := len(r.order) - 1; i >= 0; i-- {
 		c := r.items[r.order[i]]
 		if c.DeletedAt == nil && c.CharacterID == characterID {
@@ -446,7 +577,7 @@ func (r *memConvRepo) FindMany(limit int) (conversation.Conversations, error) {
 	return out, nil
 }
 
-func (r *memConvRepo) FindManyByCharacterID(characterID uuid.UUID, limit int) (conversation.Conversations, error) {
+func (r *memConvRepo) FindManyByCharacterID(characterID uint64, limit int) (conversation.Conversations, error) {
 	all, _ := r.FindMany(0)
 	out := make(conversation.Conversations, 0, len(all))
 	for _, c := range all {
@@ -461,6 +592,12 @@ func (r *memConvRepo) FindManyByCharacterID(characterID uuid.UUID, limit int) (c
 }
 
 func (r *memConvRepo) Create(entity *conversation.Conversation) error {
+	if entity.ID == 0 {
+		r.nextID++
+		entity.ID = r.nextID
+	} else if entity.ID > r.nextID {
+		r.nextID = entity.ID
+	}
 	r.items[entity.ID] = *entity
 	r.order = append(r.order, entity.ID)
 	return nil
@@ -471,7 +608,7 @@ func (r *memConvRepo) Update(entity *conversation.Conversation) error {
 	return nil
 }
 
-func (r *memConvRepo) Touch(id uuid.UUID) error {
+func (r *memConvRepo) Touch(id uint64) error {
 	if c, ok := r.items[id]; ok {
 		now := time.Now().UTC()
 		c.UpdatedAt = &now
@@ -480,7 +617,7 @@ func (r *memConvRepo) Touch(id uuid.UUID) error {
 	return nil
 }
 
-func (r *memConvRepo) End(id uuid.UUID, endedAt time.Time, deviceLabel, userInput string) error {
+func (r *memConvRepo) End(id uint64, endedAt time.Time, deviceLabel, userInput string) error {
 	if c, ok := r.items[id]; ok {
 		c.EndedAt = &endedAt
 		if userInput != "" {
@@ -495,7 +632,7 @@ func (r *memConvRepo) End(id uuid.UUID, endedAt time.Time, deviceLabel, userInpu
 	return nil
 }
 
-func (r *memConvRepo) Delete(id uuid.UUID) error {
+func (r *memConvRepo) Delete(id uint64) error {
 	if c, ok := r.items[id]; ok {
 		now := time.Now().UTC()
 		c.DeletedAt = &now
@@ -505,14 +642,15 @@ func (r *memConvRepo) Delete(id uuid.UUID) error {
 }
 
 type memMsgRepo struct {
-	items map[uuid.UUID]message.Messages
+	items  map[uint64]message.Messages
+	nextID uint64
 }
 
-func (r *memMsgRepo) Find(id uuid.UUID) (*message.Message, error) {
+func (r *memMsgRepo) Find(id uint64) (*message.Message, error) {
 	return nil, conversations.ErrConversationNotFound
 }
 
-func (r *memMsgRepo) FindManyByConversationID(conversationID uuid.UUID, limit int) (message.Messages, error) {
+func (r *memMsgRepo) FindManyByConversationID(conversationID uint64, limit int) (message.Messages, error) {
 	list := append(message.Messages(nil), r.items[conversationID]...)
 	if limit > 0 && len(list) > limit {
 		list = list[:limit]
@@ -520,7 +658,7 @@ func (r *memMsgRepo) FindManyByConversationID(conversationID uuid.UUID, limit in
 	return list, nil
 }
 
-func (r *memMsgRepo) FindRecentByConversationID(conversationID uuid.UUID, limit int) (message.Messages, error) {
+func (r *memMsgRepo) FindRecentByConversationID(conversationID uint64, limit int) (message.Messages, error) {
 	list := append(message.Messages(nil), r.items[conversationID]...)
 	if limit > 0 && len(list) > limit {
 		list = list[len(list)-limit:]
@@ -529,6 +667,12 @@ func (r *memMsgRepo) FindRecentByConversationID(conversationID uuid.UUID, limit 
 }
 
 func (r *memMsgRepo) Create(entity *message.Message) error {
+	if entity.ID == 0 {
+		r.nextID++
+		entity.ID = r.nextID
+	} else if entity.ID > r.nextID {
+		r.nextID = entity.ID
+	}
 	r.items[entity.ConversationID] = append(r.items[entity.ConversationID], *entity)
 	return nil
 }

@@ -7,7 +7,11 @@ import type {
   CommandMatchResult,
   EmotionConfig,
   ExpressionsCatalog,
+  HouseholdMember,
+  HouseholdOverview,
+  HouseholdVoiceSample,
   Snapshot,
+  SpeakerMatchResult,
   SpeechUtterance,
   ToolConfig,
   ToolTestResult,
@@ -288,6 +292,118 @@ export function testCommandMatch(input: string): Promise<CommandMatchResult> {
     method: 'POST',
     body: JSON.stringify({ input }),
   })
+}
+
+export function fetchHousehold(): Promise<HouseholdOverview> {
+  return request<HouseholdOverview>('/admin/household')
+}
+
+export function createHouseholdMember(payload: {
+  name: string
+  role?: string
+  pronunciation?: string
+  tts_phonetic?: string
+  tts_forms?: Record<string, string>
+  stt_aliases?: string[]
+  movie_notes?: string
+}): Promise<HouseholdMember> {
+  return request<HouseholdMember>('/admin/household', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateHouseholdMember(
+  id: string,
+  payload: {
+    name?: string
+    role?: string
+    pronunciation?: string
+    tts_phonetic?: string
+    tts_forms?: Record<string, string>
+    stt_aliases?: string[]
+    movie_notes?: string
+  },
+): Promise<HouseholdMember> {
+  return request<HouseholdMember>(`/admin/household/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function deleteHouseholdMember(id: string): Promise<{ deleted: string }> {
+  return request<{ deleted: string }>(`/admin/household/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+}
+
+export async function uploadHouseholdSample(
+  memberId: string,
+  file: Blob,
+  filename = 'sample.wav',
+): Promise<{ member: HouseholdMember; sample: HouseholdVoiceSample }> {
+  const formData = new FormData()
+  formData.append('file', file, filename)
+  const response = await fetch(apiUrl(`/admin/household/${encodeURIComponent(memberId)}/samples`), {
+    method: 'POST',
+    headers: { Accept: 'application/json' },
+    body: formData,
+  })
+  const payload = (await response.json().catch(() => null)) as ApiEnvelope<{
+    member: HouseholdMember
+    sample: HouseholdVoiceSample
+  }> | null
+  if (!response.ok) {
+    throw new Error(payload?.message || `Voice enrollment failed (${response.status})`)
+  }
+  if (!payload || !payload.data) {
+    throw new Error('Unexpected empty API response')
+  }
+  return payload.data
+}
+
+export function deleteHouseholdSample(memberId: string, sampleId: string): Promise<HouseholdMember> {
+  return request<HouseholdMember>(
+    `/admin/household/${encodeURIComponent(memberId)}/samples/${encodeURIComponent(sampleId)}`,
+    { method: 'DELETE' },
+  )
+}
+
+export async function testHouseholdPronunciation(
+  memberId: string,
+  payload: { tts_phonetic?: string; text?: string },
+): Promise<Blob> {
+  const response = await fetch(apiUrl(`/admin/household/${encodeURIComponent(memberId)}/test-pronunciation`), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'audio/wav, audio/*, application/json',
+    },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) {
+    const errPayload = (await response.json().catch(() => null)) as ApiEnvelope<unknown> | null
+    throw new Error(errPayload?.message || `Pronunciation preview failed (${response.status})`)
+  }
+  return response.blob()
+}
+
+export async function identifyHouseholdSpeaker(file: Blob, filename = 'probe.wav'): Promise<SpeakerMatchResult> {
+  const formData = new FormData()
+  formData.append('file', file, filename)
+  const response = await fetch(apiUrl('/admin/household/identify'), {
+    method: 'POST',
+    headers: { Accept: 'application/json' },
+    body: formData,
+  })
+  const payload = (await response.json().catch(() => null)) as ApiEnvelope<SpeakerMatchResult> | null
+  if (!response.ok) {
+    throw new Error(payload?.message || `Speaker identification failed (${response.status})`)
+  }
+  if (!payload || !payload.data) {
+    throw new Error('Unexpected empty API response')
+  }
+  return payload.data
 }
 
 export function openEventsSource(): EventSource {

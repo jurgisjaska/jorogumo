@@ -6,19 +6,19 @@ import (
 	"log/slog"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 
-	"github.com/google/uuid"
 	dbcmd "github.com/jurgisjaska/jorogumo/internal/database/command"
 )
 
 const (
-	StarterStopID   = "77777777-7777-7777-7777-777777777701"
-	StarterDemoID   = "77777777-7777-7777-7777-777777777702"
-	StarterSwitchID = "77777777-7777-7777-7777-777777777703"
+	StarterStopID   = "1"
+	StarterDemoID   = "2"
+	StarterSwitchID = "3"
 
 	ActionStopConversation = dbcmd.ActionStopConversation
 	ActionPlayDemo         = dbcmd.ActionPlayDemo
@@ -166,6 +166,10 @@ func DefaultCommands(now time.Time) []CommandConfig {
 				{Phrase: "switch character to", MatchMode: MatchPrefix},
 				{Phrase: "change voice to", MatchMode: MatchPrefix},
 				{Phrase: "switch voice to", MatchMode: MatchPrefix},
+				{Phrase: "change back to", MatchMode: MatchPrefix},
+				{Phrase: "switch back to", MatchMode: MatchPrefix},
+				{Phrase: "change over to", MatchMode: MatchPrefix},
+				{Phrase: "switch over to", MatchMode: MatchPrefix},
 				{Phrase: "change to", MatchMode: MatchPrefix},
 				{Phrase: "switch to", MatchMode: MatchPrefix},
 			},
@@ -249,7 +253,7 @@ func (r *Registry) List() []CommandConfig {
 	return out
 }
 
-// Get fetches a command by UUID or name.
+// Get fetches a command by ID or name.
 func (r *Registry) Get(idOrName string) (CommandConfig, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -269,16 +273,24 @@ func (r *Registry) Create(input CommandConfig) (CommandConfig, error) {
 
 	r.mu.RLock()
 	_, exists := r.commands[cfg.Name]
+	nextID := r.nextIDLocked()
 	repo := r.repo
 	r.mu.RUnlock()
 	if exists {
 		return CommandConfig{}, ErrCommandAlreadyExists
 	}
+	if cfg.ID == "" {
+		cfg.ID = nextID
+	}
 
 	if repo != nil {
 		entity := configToEntity(cfg)
+		entity.ID = 0
 		if err := repo.Create(&entity); err != nil {
 			return CommandConfig{}, err
+		}
+		if entity.ID > 0 {
+			cfg.ID = strconv.FormatUint(entity.ID, 10)
 		}
 	}
 
@@ -359,7 +371,7 @@ func (r *Registry) Delete(idOrName string) (string, error) {
 	}
 
 	if repo != nil {
-		if parsedID, err := uuid.Parse(existing.ID); err == nil {
+		if parsedID, err := strconv.ParseUint(strings.TrimSpace(existing.ID), 10, 64); err == nil && parsedID > 0 {
 			if err := repo.Delete(parsedID); err != nil {
 				return "", err
 			}
@@ -394,7 +406,7 @@ func (r *Registry) Match(rawInput string, characterAliases []string) (MatchResul
 	r.mu.Unlock()
 
 	if repo != nil {
-		if parsedID, err := uuid.Parse(res.Command.ID); err == nil {
+		if parsedID, err := strconv.ParseUint(strings.TrimSpace(res.Command.ID), 10, 64); err == nil && parsedID > 0 {
 			if err := repo.RecordMatch(parsedID, now); err != nil {
 				slog.Warn("failed recording command match telemetry", "command", res.Command.Name, "error", err)
 			}
@@ -430,20 +442,24 @@ func (r *Registry) TestMatch(rawInput string, characterAliases []string) MatchRe
 		}
 	}
 
+	candidates := candidateInputs(cleaned, characterAliases)
+
 	// Priority 2: exact matches across remaining commands.
-	for _, cfg := range enabled {
-		if cfg.ActionType == ActionStopConversation {
-			continue
-		}
-		for _, p := range cfg.Phrases {
-			if p.MatchMode == MatchExact && cleaned == p.Phrase {
-				cp := cloneCommandConfig(cfg)
-				return MatchResult{
-					Matched:         true,
-					NormalizedInput: cleaned,
-					Command:         &cp,
-					MatchedPhrase:   p.Phrase,
-					MatchMode:       MatchExact,
+	for _, input := range candidates {
+		for _, cfg := range enabled {
+			if cfg.ActionType == ActionStopConversation {
+				continue
+			}
+			for _, p := range cfg.Phrases {
+				if p.MatchMode == MatchExact && input == p.Phrase {
+					cp := cloneCommandConfig(cfg)
+					return MatchResult{
+						Matched:         true,
+						NormalizedInput: cleaned,
+						Command:         &cp,
+						MatchedPhrase:   p.Phrase,
+						MatchMode:       MatchExact,
+					}
 				}
 			}
 		}
@@ -452,27 +468,31 @@ func (r *Registry) TestMatch(rawInput string, characterAliases []string) MatchRe
 	// Priority 3: longest prefix match across remaining commands (so "change character to" beats "change to").
 	var bestPrefix MatchResult
 	bestPrefixLen := -1
-	for _, cfg := range enabled {
-		if cfg.ActionType == ActionStopConversation {
-			continue
-		}
-		for _, p := range cfg.Phrases {
-			if p.MatchMode != MatchPrefix {
+	for _, input := range candidates {
+		for _, cfg := range enabled {
+			if cfg.ActionType == ActionStopConversation {
 				continue
 			}
-			prefix := p.Phrase + " "
-			if strings.HasPrefix(cleaned, prefix) && len(p.Phrase) > bestPrefixLen {
-				arg := strings.TrimSpace(strings.TrimPrefix(cleaned, prefix))
-				if arg != "" {
-					cp := cloneCommandConfig(cfg)
-					bestPrefixLen = len(p.Phrase)
-					bestPrefix = MatchResult{
-						Matched:         true,
-						NormalizedInput: cleaned,
-						Command:         &cp,
-						MatchedPhrase:   p.Phrase,
-						MatchMode:       MatchPrefix,
-						Argument:        arg,
+			for _, p := range cfg.Phrases {
+				if p.MatchMode != MatchPrefix {
+					continue
+				}
+				for _, candidatePrefix := range prefixVariants(cfg.ActionType, p.Phrase) {
+					prefix := candidatePrefix + " "
+					if strings.HasPrefix(input, prefix) && len(candidatePrefix) > bestPrefixLen {
+						arg := strings.TrimSpace(strings.TrimPrefix(input, prefix))
+						if arg != "" {
+							cp := cloneCommandConfig(cfg)
+							bestPrefixLen = len(candidatePrefix)
+							bestPrefix = MatchResult{
+								Matched:         true,
+								NormalizedInput: cleaned,
+								Command:         &cp,
+								MatchedPhrase:   p.Phrase,
+								MatchMode:       MatchPrefix,
+								Argument:        arg,
+							}
+						}
 					}
 				}
 			}
@@ -483,19 +503,21 @@ func (r *Registry) TestMatch(rawInput string, characterAliases []string) MatchRe
 	}
 
 	// Priority 4: contains matches across remaining commands.
-	for _, cfg := range enabled {
-		if cfg.ActionType == ActionStopConversation {
-			continue
-		}
-		for _, p := range cfg.Phrases {
-			if p.MatchMode == MatchContains && p.Phrase != "" && strings.Contains(cleaned, p.Phrase) {
-				cp := cloneCommandConfig(cfg)
-				return MatchResult{
-					Matched:         true,
-					NormalizedInput: cleaned,
-					Command:         &cp,
-					MatchedPhrase:   p.Phrase,
-					MatchMode:       MatchContains,
+	for _, input := range candidates {
+		for _, cfg := range enabled {
+			if cfg.ActionType == ActionStopConversation {
+				continue
+			}
+			for _, p := range cfg.Phrases {
+				if p.MatchMode == MatchContains && p.Phrase != "" && strings.Contains(input, p.Phrase) {
+					cp := cloneCommandConfig(cfg)
+					return MatchResult{
+						Matched:         true,
+						NormalizedInput: cleaned,
+						Command:         &cp,
+						MatchedPhrase:   p.Phrase,
+						MatchMode:       MatchContains,
+					}
 				}
 			}
 		}
@@ -518,14 +540,53 @@ func NormalizeText(raw string) string {
 			lastSpace = true
 		}
 	}
-	cleaned := strings.TrimSpace(b.String())
+	return stripVoiceFillerPrefixes(strings.TrimSpace(b.String()))
+}
 
-	for _, prefix := range []string{"please ", "can you ", "could you ", "hey ", "ok ", "okay "} {
-		if strings.HasPrefix(cleaned, prefix) {
-			cleaned = strings.TrimSpace(strings.TrimPrefix(cleaned, prefix))
+func stripVoiceFillerPrefixes(cleaned string) string {
+	for {
+		before := cleaned
+		for _, prefix := range []string{"please ", "can you ", "could you ", "would you ", "hey ", "ok ", "okay ", "hi ", "hello "} {
+			if strings.HasPrefix(cleaned, prefix) {
+				cleaned = strings.TrimSpace(strings.TrimPrefix(cleaned, prefix))
+			}
+		}
+		if cleaned == before {
+			break
 		}
 	}
 	return cleaned
+}
+
+func prefixVariants(actionType, phrase string) []string {
+	if actionType == ActionSwitchCharacter {
+		switch phrase {
+		case "switch to":
+			return []string{"switch to", "switch back to", "switch over to"}
+		case "change to":
+			return []string{"change to", "change back to", "change over to"}
+		}
+	}
+	return []string{phrase}
+}
+
+func candidateInputs(cleaned string, characterAliases []string) []string {
+	out := []string{cleaned}
+	seen := map[string]bool{cleaned: true}
+	for _, alias := range characterAliases {
+		a := NormalizeText(alias)
+		if a == "" {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(cleaned, a+" "); ok {
+			unaddressed := stripVoiceFillerPrefixes(strings.TrimSpace(rest))
+			if unaddressed != "" && !seen[unaddressed] {
+				seen[unaddressed] = true
+				out = append(out, unaddressed)
+			}
+		}
+	}
+	return out
 }
 
 func matchCommand(cfg CommandConfig, cleaned string, characterAliases []string) (string, string, string, bool) {
@@ -661,9 +722,6 @@ func normalizeCommand(input CommandConfig, existingID string, isBuiltin bool, lo
 	}
 
 	id := strings.TrimSpace(existingID)
-	if id == "" {
-		id = uuid.New().String()
-	}
 
 	return CommandConfig{
 		ID:               id,
@@ -693,16 +751,22 @@ func cloneCommandConfig(src CommandConfig) CommandConfig {
 	return cp
 }
 
-func configToEntity(cfg CommandConfig) dbcmd.Command {
-	id, err := uuid.Parse(cfg.ID)
-	if err != nil {
-		id = uuid.New()
+func (r *Registry) nextIDLocked() string {
+	var maxID uint64
+	for _, cfg := range r.commands {
+		if n, err := strconv.ParseUint(strings.TrimSpace(cfg.ID), 10, 64); err == nil && n > maxID {
+			maxID = n
+		}
 	}
+	return strconv.FormatUint(maxID+1, 10)
+}
+
+func configToEntity(cfg CommandConfig) dbcmd.Command {
+	id, _ := strconv.ParseUint(strings.TrimSpace(cfg.ID), 10, 64)
 	now := time.Now().UTC()
 	phrases := make([]dbcmd.Phrase, 0, len(cfg.Phrases))
 	for idx, p := range cfg.Phrases {
 		phrases = append(phrases, dbcmd.Phrase{
-			ID:        uuid.New(),
 			CommandID: id,
 			Phrase:    p.Phrase,
 			MatchMode: p.MatchMode,
@@ -741,7 +805,7 @@ func entityToConfig(row dbcmd.Command) CommandConfig {
 		updatedAt = *row.UpdatedAt
 	}
 	return CommandConfig{
-		ID:               row.ID.String(),
+		ID:               strconv.FormatUint(row.ID, 10),
 		Name:             row.Name,
 		DisplayName:      row.DisplayName,
 		Description:      row.Description,

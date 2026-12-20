@@ -3,18 +3,18 @@ package character
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 )
 
 type (
 	// Voice stores normalized voice synthesis, cloning, and audio FX columns from character_voices.
 	Voice struct {
-		ID              uuid.UUID  `db:"id" json:"id"`
-		CharacterID     uuid.UUID  `db:"character_id" json:"character_id"`
+		ID              uint64     `db:"id" json:"id"`
+		CharacterID     uint64     `db:"character_id" json:"character_id"`
 		Enabled         bool       `db:"enabled" json:"enabled"`
 		Engine          string     `db:"engine" json:"engine"`
 		TTSVoice        string     `db:"tts_voice" json:"tts_voice"`
@@ -38,8 +38,8 @@ type (
 
 	// Emotion stores normalized emotion engine settings from character_emotions.
 	Emotion struct {
-		ID               uuid.UUID  `db:"id" json:"id"`
-		CharacterID      uuid.UUID  `db:"character_id" json:"character_id"`
+		ID               uint64     `db:"id" json:"id"`
+		CharacterID      uint64     `db:"character_id" json:"character_id"`
 		Enabled          bool       `db:"enabled" json:"enabled"`
 		Expressiveness   float64    `db:"expressiveness" json:"expressiveness"`
 		NeutralToDefault bool       `db:"neutral_to_default" json:"neutral_to_default"`
@@ -51,8 +51,8 @@ type (
 
 	// EmotionRemap maps a detected expression to a character-specific target expression in character_emotion_remaps.
 	EmotionRemap struct {
-		ID               uuid.UUID  `db:"id" json:"id"`
-		CharacterID      uuid.UUID  `db:"character_id" json:"character_id"`
+		ID               uint64     `db:"id" json:"id"`
+		CharacterID      uint64     `db:"character_id" json:"character_id"`
 		SourceExpression string     `db:"source_expression" json:"source_expression"`
 		TargetExpression string     `db:"target_expression" json:"target_expression"`
 		CreatedAt        time.Time  `db:"created_at" json:"created_at"`
@@ -62,7 +62,7 @@ type (
 
 	// Character represents an AI assistant persona configuration and its related voice/emotion rows.
 	Character struct {
-		ID                 uuid.UUID      `db:"id" json:"id"`
+		ID                 uint64         `db:"id" json:"id"`
 		Name               string         `db:"name" json:"name"`
 		Slug               string         `db:"slug" json:"slug"`
 		PersonaDescription string         `db:"persona_description" json:"persona_description"`
@@ -85,14 +85,14 @@ type (
 
 	// CharacterRepository defines persistence operations for Character entities.
 	CharacterRepository interface {
-		Find(id uuid.UUID) (*Character, error)
+		Find(id uint64) (*Character, error)
 		FindBySlug(slug string) (*Character, error)
 		FindActive() (*Character, error)
 		FindAll() (Characters, error)
 		Create(entity *Character) error
 		Update(entity *Character) error
-		SetActive(id uuid.UUID) error
-		Delete(id uuid.UUID) error
+		SetActive(id uint64) error
+		Delete(id uint64) error
 	}
 
 	// Repository manages Character data and its normalized child tables in MariaDB.
@@ -112,8 +112,8 @@ const characterSelectColumns = `
 	created_at, updated_at, deleted_at
 `
 
-// Find fetches a single non-deleted Character by UUID along with its voice and emotion settings.
-func (r *Repository) Find(id uuid.UUID) (*Character, error) {
+// Find fetches a single non-deleted Character by ID along with its voice and emotion settings.
+func (r *Repository) Find(id uint64) (*Character, error) {
 	var c Character
 	err := r.database.Get(&c, `SELECT `+characterSelectColumns+` FROM characters WHERE id = ? AND deleted_at IS NULL`, id)
 	if err != nil {
@@ -154,7 +154,7 @@ func (r *Repository) FindActive() (*Character, error) {
 // FindAll fetches all non-deleted Character profiles ordered by creation time with voice and emotion settings hydrated.
 func (r *Repository) FindAll() (Characters, error) {
 	var items Characters
-	err := r.database.Select(&items, `SELECT `+characterSelectColumns+` FROM characters WHERE deleted_at IS NULL ORDER BY created_at ASC, name ASC`)
+	err := r.database.Select(&items, `SELECT `+characterSelectColumns+` FROM characters WHERE deleted_at IS NULL ORDER BY created_at ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +166,7 @@ func (r *Repository) FindAll() (Characters, error) {
 	if err := r.database.Select(&voices, `SELECT * FROM character_voices WHERE deleted_at IS NULL`); err != nil {
 		return nil, err
 	}
-	voiceByChar := make(map[uuid.UUID]Voice, len(voices))
+	voiceByChar := make(map[uint64]Voice, len(voices))
 	for _, v := range voices {
 		voiceByChar[v.CharacterID] = v
 	}
@@ -175,7 +175,7 @@ func (r *Repository) FindAll() (Characters, error) {
 	if err := r.database.Select(&emotions, `SELECT * FROM character_emotions WHERE deleted_at IS NULL`); err != nil {
 		return nil, err
 	}
-	emotionByChar := make(map[uuid.UUID]Emotion, len(emotions))
+	emotionByChar := make(map[uint64]Emotion, len(emotions))
 	for _, e := range emotions {
 		emotionByChar[e.CharacterID] = e
 	}
@@ -184,7 +184,7 @@ func (r *Repository) FindAll() (Characters, error) {
 	if err := r.database.Select(&remaps, `SELECT * FROM character_emotion_remaps WHERE deleted_at IS NULL ORDER BY source_expression ASC`); err != nil {
 		return nil, err
 	}
-	remapsByChar := make(map[uuid.UUID][]EmotionRemap)
+	remapsByChar := make(map[uint64][]EmotionRemap)
 	for _, rm := range remaps {
 		remapsByChar[rm.CharacterID] = append(remapsByChar[rm.CharacterID], rm)
 	}
@@ -208,9 +208,6 @@ func (r *Repository) FindAll() (Characters, error) {
 
 // Create persists a new Character and its voice, emotion, and emotion remap rows in a transaction.
 func (r *Repository) Create(entity *Character) error {
-	if entity.ID == uuid.Nil {
-		entity.ID = uuid.New()
-	}
 	if entity.CreatedAt.IsZero() {
 		entity.CreatedAt = time.Now().UTC()
 	}
@@ -224,17 +221,35 @@ func (r *Repository) Create(entity *Character) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	_, err = tx.NamedExec(`
-		INSERT INTO characters (
-			id, name, slug, persona_description, system_prompt,
-			model_provider, model_name, temperature, default_expression, is_active, created_at
-		) VALUES (
-			:id, :name, :slug, :persona_description, :system_prompt,
-			:model_provider, :model_name, :temperature, :default_expression, :is_active, :created_at
-		)
-	`, entity)
+	var res sql.Result
+	if entity.ID > 0 {
+		res, err = tx.NamedExec(`
+			INSERT INTO characters (
+				id, name, slug, persona_description, system_prompt,
+				model_provider, model_name, temperature, default_expression, is_active, created_at
+			) VALUES (
+				:id, :name, :slug, :persona_description, :system_prompt,
+				:model_provider, :model_name, :temperature, :default_expression, :is_active, :created_at
+			)
+		`, entity)
+	} else {
+		res, err = tx.NamedExec(`
+			INSERT INTO characters (
+				name, slug, persona_description, system_prompt,
+				model_provider, model_name, temperature, default_expression, is_active, created_at
+			) VALUES (
+				:name, :slug, :persona_description, :system_prompt,
+				:model_provider, :model_name, :temperature, :default_expression, :is_active, :created_at
+			)
+		`, entity)
+	}
 	if err != nil {
 		return err
+	}
+	if entity.ID == 0 {
+		if id, idErr := res.LastInsertId(); idErr == nil && id > 0 {
+			entity.ID = uint64(id)
+		}
 	}
 
 	if err := upsertChildTablesTx(tx, entity); err != nil {
@@ -292,7 +307,7 @@ func (r *Repository) Update(entity *Character) error {
 }
 
 // SetActive marks the given character as active and deactivates all other non-deleted characters.
-func (r *Repository) SetActive(id uuid.UUID) error {
+func (r *Repository) SetActive(id uint64) error {
 	tx, err := r.database.Beginx()
 	if err != nil {
 		return err
@@ -311,9 +326,9 @@ func (r *Repository) SetActive(id uuid.UUID) error {
 }
 
 // Delete soft-deletes a character and frees its slug for future characters.
-func (r *Repository) Delete(id uuid.UUID) error {
+func (r *Repository) Delete(id uint64) error {
 	now := time.Now().UTC()
-	suffix := "-deleted-" + id.String()[:8]
+	suffix := fmt.Sprintf("-deleted-%d", id)
 	_, err := r.database.Exec(`
 		UPDATE characters
 		SET is_active = 0,
@@ -353,9 +368,6 @@ func upsertChildTablesTx(tx *sqlx.Tx, entity *Character) error {
 
 	if entity.Voice != nil {
 		v := *entity.Voice
-		if v.ID == uuid.Nil {
-			v.ID = uuid.New()
-		}
 		v.CharacterID = entity.ID
 		if v.CreatedAt.IsZero() {
 			v.CreatedAt = now
@@ -364,12 +376,12 @@ func upsertChildTablesTx(tx *sqlx.Tx, entity *Character) error {
 
 		_, err := tx.NamedExec(`
 			INSERT INTO character_voices (
-				id, character_id, enabled, engine, tts_voice, ref_audio, ref_text,
+				character_id, enabled, engine, tts_voice, ref_audio, ref_text,
 				rate, pitch, lang, device_voice,
 				fx_preset, fx_musical_chords, fx_chord_volume, fx_metallic, fx_radio_filter, fx_reverb, fx_pitch_shift,
 				created_at, updated_at
 			) VALUES (
-				:id, :character_id, :enabled, :engine, :tts_voice, :ref_audio, :ref_text,
+				:character_id, :enabled, :engine, :tts_voice, :ref_audio, :ref_text,
 				:rate, :pitch, :lang, :device_voice,
 				:fx_preset, :fx_musical_chords, :fx_chord_volume, :fx_metallic, :fx_radio_filter, :fx_reverb, :fx_pitch_shift,
 				:created_at, :updated_at
@@ -401,9 +413,6 @@ func upsertChildTablesTx(tx *sqlx.Tx, entity *Character) error {
 
 	if entity.Emotion != nil {
 		em := *entity.Emotion
-		if em.ID == uuid.Nil {
-			em.ID = uuid.New()
-		}
 		em.CharacterID = entity.ID
 		if em.CreatedAt.IsZero() {
 			em.CreatedAt = now
@@ -412,10 +421,10 @@ func upsertChildTablesTx(tx *sqlx.Tx, entity *Character) error {
 
 		_, err := tx.NamedExec(`
 			INSERT INTO character_emotions (
-				id, character_id, enabled, expressiveness, neutral_to_default, modulate_voice,
+				character_id, enabled, expressiveness, neutral_to_default, modulate_voice,
 				created_at, updated_at
 			) VALUES (
-				:id, :character_id, :enabled, :expressiveness, :neutral_to_default, :modulate_voice,
+				:character_id, :enabled, :expressiveness, :neutral_to_default, :modulate_voice,
 				:created_at, :updated_at
 			)
 			ON DUPLICATE KEY UPDATE
@@ -441,14 +450,10 @@ func upsertChildTablesTx(tx *sqlx.Tx, entity *Character) error {
 		if src == "" || dst == "" {
 			continue
 		}
-		id := rm.ID
-		if id == uuid.Nil {
-			id = uuid.New()
-		}
 		_, err := tx.Exec(`
-			INSERT INTO character_emotion_remaps (id, character_id, source_expression, target_expression, created_at)
-			VALUES (?, ?, ?, ?, ?)
-		`, id, entity.ID, src, dst, now)
+			INSERT INTO character_emotion_remaps (character_id, source_expression, target_expression, created_at)
+			VALUES (?, ?, ?, ?)
+		`, entity.ID, src, dst, now)
 		if err != nil {
 			return err
 		}

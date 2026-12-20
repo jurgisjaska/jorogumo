@@ -4,10 +4,10 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jurgisjaska/jorogumo/internal/database/character"
 	"github.com/jurgisjaska/jorogumo/internal/database/prompt"
 	"github.com/jurgisjaska/jorogumo/internal/emotion"
@@ -76,7 +76,7 @@ func (s *Service) Bootstrap() error {
 	if len(rows) == 0 {
 		starters := s.state.Characters()
 		for _, starter := range starters {
-			if err := s.persistNew(starter); err != nil {
+			if _, err := s.persistNew(starter, true); err != nil {
 				slog.Warn("failed seeding starter character into database", "slug", starter.Slug, "error", err)
 			}
 		}
@@ -142,11 +142,18 @@ func (s *Service) Create(ctx context.Context, input runtime.CharacterConfig) (ru
 	}
 
 	if s.characters != nil {
-		if err := s.persistNew(created); err != nil {
+		if persistedID, err := s.persistNew(created, false); err != nil {
 			slog.Warn("failed persisting created character to database", "id", created.ID, "error", err)
-		} else if created.IsActive {
-			if parsedID, parseErr := uuid.Parse(created.ID); parseErr == nil {
-				if err := s.characters.SetActive(parsedID); err != nil {
+		} else {
+			if persistedID > 0 {
+				newID := strconv.FormatUint(persistedID, 10)
+				if newID != created.ID {
+					s.state.SetCharacterID(created.ID, newID)
+					created.ID = newID
+				}
+			}
+			if created.IsActive && persistedID > 0 {
+				if err := s.characters.SetActive(persistedID); err != nil {
 					slog.Warn("failed activating newly created character in database", "id", created.ID, "error", err)
 				}
 			}
@@ -196,7 +203,7 @@ func (s *Service) Activate(ctx context.Context, idOrSlug string, opts ActivateOp
 	}
 
 	if s.characters != nil {
-		if parsedID, parseErr := uuid.Parse(active.ID); parseErr == nil {
+		if parsedID, parseErr := strconv.ParseUint(strings.TrimSpace(active.ID), 10, 64); parseErr == nil && parsedID > 0 {
 			if err := s.characters.SetActive(parsedID); err != nil {
 				slog.Warn("failed persisting active character switch to database", "id", active.ID, "error", err)
 			}
@@ -263,8 +270,14 @@ func (s *Service) Duplicate(idOrSlug string) (runtime.CharacterConfig, error) {
 	}
 
 	if s.characters != nil {
-		if err := s.persistNew(dup); err != nil {
+		if persistedID, err := s.persistNew(dup, false); err != nil {
 			slog.Warn("failed persisting duplicated character to database", "id", dup.ID, "error", err)
+		} else if persistedID > 0 {
+			newID := strconv.FormatUint(persistedID, 10)
+			if newID != dup.ID {
+				s.state.SetCharacterID(dup.ID, newID)
+				dup.ID = newID
+			}
 		}
 	}
 
@@ -284,13 +297,13 @@ func (s *Service) Delete(ctx context.Context, idOrSlug string) (runtime.Characte
 	}
 
 	if s.characters != nil {
-		if parsedID, parseErr := uuid.Parse(existing.ID); parseErr == nil {
+		if parsedID, parseErr := strconv.ParseUint(strings.TrimSpace(existing.ID), 10, 64); parseErr == nil && parsedID > 0 {
 			if err := s.characters.Delete(parsedID); err != nil {
 				slog.Warn("failed soft-deleting character in database", "id", existing.ID, "error", err)
 			}
 		}
 		if existing.IsActive {
-			if activeID, parseErr := uuid.Parse(nextActive.ID); parseErr == nil {
+			if activeID, parseErr := strconv.ParseUint(strings.TrimSpace(nextActive.ID), 10, 64); parseErr == nil && activeID > 0 {
 				if err := s.characters.SetActive(activeID); err != nil {
 					slog.Warn("failed activating fallback character in database", "id", nextActive.ID, "error", err)
 				}
@@ -305,12 +318,15 @@ func (s *Service) Delete(ctx context.Context, idOrSlug string) (runtime.Characte
 	return nextActive, nil
 }
 
-func (s *Service) persistNew(cfg runtime.CharacterConfig) error {
+func (s *Service) persistNew(cfg runtime.CharacterConfig, keepID bool) (uint64, error) {
 	entity := configToEntity(cfg)
-	if err := s.characters.Create(&entity); err != nil {
-		return err
+	if !keepID {
+		entity.ID = 0
 	}
-	return s.persistPrompts(entity.ID, cfg.Prompts)
+	if err := s.characters.Create(&entity); err != nil {
+		return 0, err
+	}
+	return entity.ID, s.persistPrompts(entity.ID, cfg.Prompts)
 }
 
 func (s *Service) persistUpdate(cfg runtime.CharacterConfig) error {
@@ -321,7 +337,7 @@ func (s *Service) persistUpdate(cfg runtime.CharacterConfig) error {
 	return s.persistPrompts(entity.ID, cfg.Prompts)
 }
 
-func (s *Service) persistPrompts(characterID uuid.UUID, prompts map[string]string) error {
+func (s *Service) persistPrompts(characterID uint64, prompts map[string]string) error {
 	if s.prompts == nil || len(prompts) == 0 {
 		return nil
 	}
@@ -351,10 +367,7 @@ func promptDisplayName(key string) string {
 }
 
 func configToEntity(cfg runtime.CharacterConfig) character.Character {
-	parsedID, err := uuid.Parse(cfg.ID)
-	if err != nil {
-		parsedID = uuid.New()
-	}
+	parsedID, _ := strconv.ParseUint(strings.TrimSpace(cfg.ID), 10, 64)
 
 	now := time.Now().UTC()
 
@@ -552,7 +565,7 @@ func entityToConfig(row character.Character, promptRows prompt.Prompts) runtime.
 	}
 
 	return runtime.CharacterConfig{
-		ID:                row.ID.String(),
+		ID:                strconv.FormatUint(row.ID, 10),
 		Slug:              row.Slug,
 		Name:              row.Name,
 		Persona:           row.PersonaDescription,

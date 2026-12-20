@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"strings"
+	"time"
 )
 
 const (
@@ -346,6 +347,105 @@ func TrimSilence(wavData []byte) []byte {
 	return encodePCM16WAV(decoded.sampleRate, trimmed)
 }
 
+// ClampInternalSilence shortens excessively long internal silent pauses (longer than maxPause)
+// down to targetPause with a short linear crossfade, keeping natural short pauses untouched while
+// preventing autoregressive voice-cloning models from inserting awkward dead-air hesitations.
+func ClampInternalSilence(wavData []byte, maxPause, targetPause time.Duration) []byte {
+	if maxPause <= 0 || targetPause < 0 || targetPause >= maxPause {
+		return wavData
+	}
+
+	decoded, err := decodePCM16WAV(wavData)
+	if err != nil || len(decoded.samples) == 0 {
+		return wavData
+	}
+
+	sr := float64(decoded.sampleRate)
+	samples := decoded.samples
+	const threshold = 0.008 // ~-42 dBFS
+
+	maxSamples := int(sr * maxPause.Seconds())
+	targetSamples := int(sr * targetPause.Seconds())
+	if maxSamples <= 0 || targetSamples >= maxSamples {
+		return wavData
+	}
+
+	// Only clamp silences that occur strictly between active speech regions.
+	firstSpeech := -1
+	for i, s := range samples {
+		if math.Abs(s) >= threshold {
+			firstSpeech = i
+			break
+		}
+	}
+	if firstSpeech == -1 {
+		return wavData
+	}
+	lastSpeech := len(samples) - 1
+	for i := len(samples) - 1; i >= firstSpeech; i-- {
+		if math.Abs(samples[i]) >= threshold {
+			lastSpeech = i
+			break
+		}
+	}
+
+	out := make([]float64, 0, len(samples))
+	out = append(out, samples[:firstSpeech]...)
+
+	modified := false
+	fadeBase := max(1, int(sr*0.010)) // 10ms crossfade at splice seam
+
+	i := firstSpeech
+	for i <= lastSpeech {
+		if math.Abs(samples[i]) >= threshold {
+			out = append(out, samples[i])
+			i++
+			continue
+		}
+
+		runStart := i
+		for i <= lastSpeech && math.Abs(samples[i]) < threshold {
+			i++
+		}
+		runEnd := i
+		runLen := runEnd - runStart
+
+		if runLen <= maxSamples {
+			out = append(out, samples[runStart:runEnd]...)
+			continue
+		}
+
+		modified = true
+		if targetSamples == 0 {
+			continue
+		}
+
+		keepLeft := targetSamples / 2
+		keepRight := targetSamples - keepLeft
+		leftEnd := runStart + keepLeft
+		rightStart := runEnd - keepRight
+		fadeLen := min(fadeBase, keepLeft, keepRight, runLen-targetSamples)
+
+		out = append(out, samples[runStart:leftEnd]...)
+		if fadeLen > 0 && rightStart >= fadeLen {
+			seamStart := len(out) - fadeLen
+			srcStart := rightStart - fadeLen
+			for k := 0; k < fadeLen; k++ {
+				w := float64(k) / float64(fadeLen)
+				out[seamStart+k] = out[seamStart+k]*(1-w) + samples[srcStart+k]*w
+			}
+		}
+		out = append(out, samples[rightStart:runEnd]...)
+	}
+
+	if !modified {
+		return wavData
+	}
+
+	out = append(out, samples[lastSpeech+1:]...)
+	return encodePCM16WAV(decoded.sampleRate, out)
+}
+
 func applyEdgeFades(samples []float64, sampleRate, fadeInSec, fadeOutSec float64) {
 	if len(samples) < 4 {
 		return
@@ -667,50 +767,153 @@ func containsAnyWord(lower string, targets ...string) bool {
 	return false
 }
 
-// applyMusicalChords prepends and gently overlays harmonic Eridian chord stings inspired by Rocky,
-// tuned to signature Eridian phrases, detected emotion, and punctuation cues.
+// applyMusicalChords prepends and gently overlays organic Eridian acoustic chord motifs
+// (built from CC0 ocarina, low clarinet, breathy flute, and didgeridoo samples with smooth pitch glides
+// and granite body resonance) inspired by Rocky in Project Hail Mary.
 func applyMusicalChords(in []float64, sampleRate float64, text, expression string, volume float64) []float64 {
-	_, introNotes, outroChord := selectEridianChords(text, expression)
+	motif := selectEridianAcousticMotif(text, expression)
+	if len(motif.intro) == 0 {
+		return in
+	}
 
-	noteDur := 0.135
-	stepDur := 0.105
-	introDur := stepDur*float64(len(introNotes)-1) + noteDur + 0.04
+	speechRMS := measureActiveRMS(in)
+	chordGain := speechRMS * (1.1 + 4.8*clamp01(volume))
+	if chordGain < 0.08 {
+		chordGain = 0.08
+	} else if chordGain > 0.68 {
+		chordGain = 0.68
+	}
+
+	bank := loadEridianSampleBank()
+
+	// Short lead-in keeps phone speakers / audio amps from clipping the first chord attack.
+	leadPadSec := 0.045
+	lastTone := motif.intro[len(motif.intro)-1]
+	introDur := leadPadSec + motif.stepSec*float64(len(motif.intro)-1) + lastTone.durSec
 	introSamples := int(sampleRate * introDur)
-	overlapSamples := int(sampleRate * 0.05)
+	overlapSamples := int(sampleRate * 0.14)
 
-	totalLen := introSamples + len(in) - overlapSamples
-	if totalLen < len(in) {
-		totalLen = len(in)
+	speechStart := max(0, introSamples-overlapSamples)
+	totalLen := speechStart + len(in)
+	if totalLen < introSamples {
+		totalLen = introSamples
 	}
 	out := make([]float64, totalLen)
 
-	gain := 0.24 * volume
-	for idx, chord := range introNotes {
-		start := int(sampleRate * stepDur * float64(idx))
-		renderChord(out, start, sampleRate, chord, noteDur, gain)
+	leadSamples := int(sampleRate * leadPadSec)
+	for idx, tone := range motif.intro {
+		start := leadSamples + int(sampleRate*motif.stepSec*float64(idx))
+		renderAcousticEridianTone(out, start, sampleRate, tone, motif.mix, chordGain, bank)
 	}
 
-	// Copy speech starting slightly overlapping the decay of the final chime.
-	speechStart := max(0, introSamples-overlapSamples)
+	// Copy speech starting cleanly over the decaying breath tail of the intro chord motif.
 	for i, s := range in {
 		if speechStart+i < len(out) {
 			out[speechStart+i] += s
 		}
 	}
 
-	// For questions, add a subtle soft rising chord accent near the end too.
-	if len(outroChord) > 0 && len(in) > int(sampleRate*0.35) {
-		outroStart := max(0, speechStart+len(in)-int(sampleRate*0.18))
-		extra := int(sampleRate * 0.18)
-		if outroStart+extra > len(out) {
-			grown := make([]float64, outroStart+extra)
+	// Gently layer an envelope-tracked acoustic ocarina/clarinet/didgeridoo resonance under Rocky's voice.
+	if len(in) > int(sampleRate*0.20) {
+		renderAcousticSpeechUnderlay(out, speechStart, in, sampleRate, motif, chordGain*0.24, bank)
+	}
+
+	// For questions, finish with Rocky's rising inquisitive Eridian upward pitch-glide chord.
+	if motif.outro != nil && len(in) > int(sampleRate*0.30) {
+		outroStart := max(0, speechStart+len(in)-int(sampleRate*0.14))
+		needed := outroStart + int(sampleRate*motif.outro.durSec)
+		if needed > len(out) {
+			grown := make([]float64, needed)
 			copy(grown, out)
 			out = grown
 		}
-		renderChord(out, outroStart, sampleRate, outroChord, 0.16, gain*0.7)
+		renderAcousticEridianTone(out, outroStart, sampleRate, *motif.outro, motif.mix, chordGain*0.88, bank)
 	}
 
 	return out
+}
+
+func measureActiveRMS(samples []float64) float64 {
+	var sumSq float64
+	var activeCount int
+	for _, s := range samples {
+		if math.Abs(s) >= 0.015 {
+			sumSq += s * s
+			activeCount++
+		}
+	}
+	if activeCount == 0 {
+		return 0.08
+	}
+	rms := math.Sqrt(sumSq / float64(activeCount))
+	if rms < 0.04 {
+		return 0.04
+	}
+	if rms > 0.25 {
+		return 0.25
+	}
+	return rms
+}
+
+func renderSpeechUnderlayChords(dst []float64, speechStart int, speech []float64, sampleRate float64, chords [][]float64, gain float64) {
+	if len(speech) == 0 || len(chords) == 0 || gain <= 0 {
+		return
+	}
+	attackCoeff := 1.0 - math.Exp(-1.0/(sampleRate*0.015))
+	releaseCoeff := 1.0 - math.Exp(-1.0/(sampleRate*0.090))
+	chordSpan := max(1, int(sampleRate*0.42))
+	xfadeSamples := max(1, int(sampleRate*0.06))
+
+	speechPeak := measureActiveRMS(speech) * 2.2
+	if speechPeak < 0.08 {
+		speechPeak = 0.08
+	}
+
+	var env float64
+	for i, s := range speech {
+		level := math.Abs(s) / speechPeak
+		if level > 1.0 {
+			level = 1.0
+		}
+		if level > env {
+			env += (level - env) * attackCoeff
+		} else {
+			env += (level - env) * releaseCoeff
+		}
+		if env < 0.05 {
+			continue
+		}
+
+		chordIdx := (i / chordSpan) % len(chords)
+		posInChord := i % chordSpan
+		t := float64(i) / sampleRate
+		sig := sampleChordInstant(chords[chordIdx], t)
+
+		// Smoothly crossfade across chord transitions so there are zero clicks.
+		if len(chords) > 1 && posInChord < xfadeSamples && i >= chordSpan {
+			prevIdx := (chordIdx - 1 + len(chords)) % len(chords)
+			w := float64(posInChord) / float64(xfadeSamples)
+			sig = sampleChordInstant(chords[prevIdx], t)*(1.0-w) + sig*w
+		}
+
+		dstIdx := speechStart + i
+		if dstIdx < len(dst) {
+			dst[dstIdx] += sig * env * gain
+		}
+	}
+}
+
+func sampleChordInstant(freqs []float64, t float64) float64 {
+	if len(freqs) == 0 {
+		return 0
+	}
+	var sum float64
+	for _, f := range freqs {
+		sum += math.Sin(2*math.Pi*f*t)*0.58 +
+			math.Sin(2*math.Pi*f*2.0*t)*0.30 +
+			math.Sin(2*math.Pi*f*3.0*t)*0.12
+	}
+	return sum / float64(len(freqs))
 }
 
 func renderChord(dst []float64, start int, sampleRate float64, freqs []float64, durSec, gain float64) {
@@ -718,26 +921,30 @@ func renderChord(dst []float64, start int, sampleRate float64, freqs []float64, 
 	if n <= 0 || len(freqs) == 0 {
 		return
 	}
-	attack := max(1, int(sampleRate*0.008))
+	attack := max(1, int(sampleRate*0.010))
 	perTone := gain / float64(len(freqs))
 
 	for i := 0; i < n && start+i < len(dst); i++ {
 		t := float64(i) / sampleRate
 		var env float64
+		var brightDecay float64
 		if i < attack {
 			env = float64(i) / float64(attack)
+			brightDecay = env
 		} else {
 			decayPos := float64(i-attack) / float64(max(1, n-attack))
-			env = math.Exp(-3.6 * decayPos)
+			env = math.Exp(-2.1 * decayPos)
+			brightDecay = math.Exp(-4.0 * decayPos)
 		}
 
 		var sample float64
 		for _, f := range freqs {
-			// Fundamental + subtle shimmer detune + gentle 2nd & 3rd bell-like partials.
-			sample += math.Sin(2*math.Pi*f*t)*0.66 +
-				math.Sin(2*math.Pi*f*1.003*t)*0.10 +
-				math.Sin(2*math.Pi*f*2.0*t)*0.17 +
-				math.Sin(2*math.Pi*f*3.0*t)*0.07
+			// Warm Eridian organ/bell harmonic spectrum with strong 2nd & 3rd partials for phone-speaker clarity.
+			sample += math.Sin(2*math.Pi*f*t)*0.50 +
+				math.Sin(2*math.Pi*f*1.004*t)*0.10 +
+				math.Sin(2*math.Pi*f*2.0*t)*0.26 +
+				math.Sin(2*math.Pi*f*3.0*t)*0.10*brightDecay +
+				math.Sin(2*math.Pi*f*4.0*t)*0.04*brightDecay
 		}
 		dst[start+i] += sample * perTone * env
 	}

@@ -1,10 +1,11 @@
 package tool
 
 import (
+	"database/sql"
+	"fmt"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -17,8 +18,8 @@ const (
 type (
 	// Parameter stores a typed tool input parameter in tool_parameters.
 	Parameter struct {
-		ID           uuid.UUID  `db:"id" json:"id"`
-		ToolID       uuid.UUID  `db:"tool_id" json:"tool_id"`
+		ID           uint64     `db:"id" json:"id"`
+		ToolID       uint64     `db:"tool_id" json:"tool_id"`
 		Name         string     `db:"param_name" json:"name"`
 		Type         string     `db:"param_type" json:"type"`
 		Description  string     `db:"description" json:"description"`
@@ -32,8 +33,8 @@ type (
 
 	// Header stores an HTTP header row in tool_headers for HTTP/webhook tools.
 	Header struct {
-		ID        uuid.UUID  `db:"id" json:"id"`
-		ToolID    uuid.UUID  `db:"tool_id" json:"tool_id"`
+		ID        uint64     `db:"id" json:"id"`
+		ToolID    uint64     `db:"tool_id" json:"tool_id"`
 		Name      string     `db:"header_name" json:"name"`
 		Value     string     `db:"header_value" json:"value"`
 		CreatedAt time.Time  `db:"created_at" json:"created_at"`
@@ -43,7 +44,7 @@ type (
 
 	// Tool represents a registered built-in or custom assistant tool and its normalized child rows.
 	Tool struct {
-		ID               uuid.UUID   `db:"id" json:"id"`
+		ID               uint64      `db:"id" json:"id"`
 		Name             string      `db:"name" json:"name"`
 		DisplayName      string      `db:"display_name" json:"display_name"`
 		Description      string      `db:"description" json:"description"`
@@ -71,13 +72,13 @@ type (
 
 	// ToolRepository defines persistence operations for Tool entities.
 	ToolRepository interface {
-		Find(id uuid.UUID) (*Tool, error)
+		Find(id uint64) (*Tool, error)
 		FindByName(name string) (*Tool, error)
 		FindAll() (Tools, error)
 		Create(entity *Tool) error
 		Update(entity *Tool) error
-		RecordExecution(id uuid.UUID, calledAt time.Time, errMsg string) error
-		Delete(id uuid.UUID) error
+		RecordExecution(id uint64, calledAt time.Time, errMsg string) error
+		Delete(id uint64) error
 	}
 
 	// Repository manages tools, tool_parameters, and tool_headers in MariaDB.
@@ -98,8 +99,8 @@ const toolSelectColumns = `
 	created_at, updated_at, deleted_at
 `
 
-// Find fetches a single non-deleted Tool by UUID along with its parameters and headers.
-func (r *Repository) Find(id uuid.UUID) (*Tool, error) {
+// Find fetches a single non-deleted Tool by ID along with its parameters and headers.
+func (r *Repository) Find(id uint64) (*Tool, error) {
 	var item Tool
 	err := r.database.Get(&item, `SELECT `+toolSelectColumns+` FROM tools WHERE id = ? AND deleted_at IS NULL`, id)
 	if err != nil {
@@ -146,9 +147,6 @@ func (r *Repository) FindAll() (Tools, error) {
 
 // Create persists a new Tool and its parameters and headers transactionally.
 func (r *Repository) Create(entity *Tool) error {
-	if entity.ID == uuid.Nil {
-		entity.ID = uuid.New()
-	}
 	if entity.CreatedAt.IsZero() {
 		entity.CreatedAt = time.Now().UTC()
 	}
@@ -162,19 +160,39 @@ func (r *Repository) Create(entity *Tool) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	_, err = tx.NamedExec(`
-		INSERT INTO tools (
-			id, name, display_name, description, category, kind,
-			is_builtin, is_enabled, http_method, http_url, http_body_template,
-			command_template, timeout_seconds, call_count, last_called_at, last_error, created_at
-		) VALUES (
-			:id, :name, :display_name, :description, :category, :kind,
-			:is_builtin, :is_enabled, :http_method, :http_url, :http_body_template,
-			:command_template, :timeout_seconds, :call_count, :last_called_at, :last_error, :created_at
-		)
-	`, entity)
+	var res sql.Result
+	if entity.ID > 0 {
+		res, err = tx.NamedExec(`
+			INSERT INTO tools (
+				id, name, display_name, description, category, kind,
+				is_builtin, is_enabled, http_method, http_url, http_body_template,
+				command_template, timeout_seconds, call_count, last_called_at, last_error, created_at
+			) VALUES (
+				:id, :name, :display_name, :description, :category, :kind,
+				:is_builtin, :is_enabled, :http_method, :http_url, :http_body_template,
+				:command_template, :timeout_seconds, :call_count, :last_called_at, :last_error, :created_at
+			)
+		`, entity)
+	} else {
+		res, err = tx.NamedExec(`
+			INSERT INTO tools (
+				name, display_name, description, category, kind,
+				is_builtin, is_enabled, http_method, http_url, http_body_template,
+				command_template, timeout_seconds, call_count, last_called_at, last_error, created_at
+			) VALUES (
+				:name, :display_name, :description, :category, :kind,
+				:is_builtin, :is_enabled, :http_method, :http_url, :http_body_template,
+				:command_template, :timeout_seconds, :call_count, :last_called_at, :last_error, :created_at
+			)
+		`, entity)
+	}
 	if err != nil {
 		return err
+	}
+	if entity.ID == 0 {
+		if id, idErr := res.LastInsertId(); idErr == nil && id > 0 {
+			entity.ID = uint64(id)
+		}
 	}
 
 	if err := replaceChildrenTx(tx, entity); err != nil {
@@ -234,7 +252,7 @@ func (r *Repository) Update(entity *Tool) error {
 }
 
 // RecordExecution increments call_count and updates last_called_at / last_error for a tool.
-func (r *Repository) RecordExecution(id uuid.UUID, calledAt time.Time, errMsg string) error {
+func (r *Repository) RecordExecution(id uint64, calledAt time.Time, errMsg string) error {
 	if calledAt.IsZero() {
 		calledAt = time.Now().UTC()
 	}
@@ -255,9 +273,9 @@ func (r *Repository) RecordExecution(id uuid.UUID, calledAt time.Time, errMsg st
 }
 
 // Delete soft-deletes a non-builtin tool and frees its name for reuse.
-func (r *Repository) Delete(id uuid.UUID) error {
+func (r *Repository) Delete(id uint64) error {
 	now := time.Now().UTC()
-	suffix := "-deleted-" + id.String()[:8]
+	suffix := fmt.Sprintf("-deleted-%d", id)
 	_, err := r.database.Exec(`
 		UPDATE tools
 		SET is_enabled = 0,
@@ -273,7 +291,7 @@ func (r *Repository) hydrateChildren(items Tools) error {
 	if len(items) == 0 {
 		return nil
 	}
-	ids := make([]uuid.UUID, 0, len(items))
+	ids := make([]uint64, 0, len(items))
 	for _, t := range items {
 		ids = append(ids, t.ID)
 	}
@@ -291,7 +309,7 @@ func (r *Repository) hydrateChildren(items Tools) error {
 	if err := r.database.Select(&params, r.database.Rebind(paramQuery), paramArgs...); err != nil {
 		return err
 	}
-	paramsByTool := make(map[uuid.UUID][]Parameter)
+	paramsByTool := make(map[uint64][]Parameter)
 	for _, p := range params {
 		paramsByTool[p.ToolID] = append(paramsByTool[p.ToolID], p)
 	}
@@ -309,7 +327,7 @@ func (r *Repository) hydrateChildren(items Tools) error {
 	if err := r.database.Select(&headers, r.database.Rebind(headerQuery), headerArgs...); err != nil {
 		return err
 	}
-	headersByTool := make(map[uuid.UUID][]Header)
+	headersByTool := make(map[uint64][]Header)
 	for _, h := range headers {
 		headersByTool[h.ToolID] = append(headersByTool[h.ToolID], h)
 	}
@@ -340,14 +358,10 @@ func replaceChildrenTx(tx *sqlx.Tx, entity *Tool) error {
 		if paramType == "" {
 			paramType = "string"
 		}
-		id := p.ID
-		if id == uuid.Nil {
-			id = uuid.New()
-		}
 		_, err := tx.Exec(`
-			INSERT INTO tool_parameters (id, tool_id, param_name, param_type, description, is_required, default_value, param_order, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, id, entity.ID, name, paramType, strings.TrimSpace(p.Description), p.Required, p.DefaultValue, idx, now)
+			INSERT INTO tool_parameters (tool_id, param_name, param_type, description, is_required, default_value, param_order, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`, entity.ID, name, paramType, strings.TrimSpace(p.Description), p.Required, p.DefaultValue, idx, now)
 		if err != nil {
 			return err
 		}
@@ -361,14 +375,10 @@ func replaceChildrenTx(tx *sqlx.Tx, entity *Tool) error {
 		if name == "" {
 			continue
 		}
-		id := h.ID
-		if id == uuid.Nil {
-			id = uuid.New()
-		}
 		_, err := tx.Exec(`
-			INSERT INTO tool_headers (id, tool_id, header_name, header_value, created_at)
-			VALUES (?, ?, ?, ?, ?)
-		`, id, entity.ID, name, h.Value, now)
+			INSERT INTO tool_headers (tool_id, header_name, header_value, created_at)
+			VALUES (?, ?, ?, ?)
+		`, entity.ID, name, h.Value, now)
 		if err != nil {
 			return err
 		}

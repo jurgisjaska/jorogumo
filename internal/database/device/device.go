@@ -1,9 +1,9 @@
 package device
 
 import (
+	"database/sql"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -20,7 +20,7 @@ const (
 type (
 	// Device represents a physical or companion client connected to Jorogumo (Android phone, Raspberry Pi, desktop).
 	Device struct {
-		ID          uuid.UUID  `db:"id" json:"id"`
+		ID          uint64     `db:"id" json:"id"`
 		Name        string     `db:"name" json:"name"`
 		Type        string     `db:"type" json:"type"`
 		Status      string     `db:"status" json:"status"`
@@ -40,7 +40,7 @@ type (
 
 	// DeviceRepository defines persistence operations for Device entities.
 	DeviceRepository interface {
-		Find(id uuid.UUID) (*Device, error)
+		Find(id uint64) (*Device, error)
 		FindManyByType(deviceType string) (Devices, error)
 		Create(entity *Device) error
 		Update(entity *Device) error
@@ -57,8 +57,8 @@ func CreateDevice(d *sqlx.DB) *Repository {
 	return &Repository{database: d}
 }
 
-// Find fetches a single non-deleted Device by UUID.
-func (r *Repository) Find(id uuid.UUID) (*Device, error) {
+// Find fetches a single non-deleted Device by ID.
+func (r *Repository) Find(id uint64) (*Device, error) {
 	var item Device
 	err := r.database.Get(&item, `SELECT * FROM devices WHERE id = ? AND deleted_at IS NULL`, id)
 	if err != nil {
@@ -79,26 +79,50 @@ func (r *Repository) FindManyByType(deviceType string) (Devices, error) {
 
 // Create persists a new Device in the database.
 func (r *Repository) Create(entity *Device) error {
-	if entity.ID == uuid.Nil {
-		entity.ID = uuid.New()
-	}
 	if entity.CreatedAt.IsZero() {
 		entity.CreatedAt = time.Now().UTC()
 	}
 
-	_, err := r.database.NamedExec(`
-		INSERT INTO devices (
-			id, name, type, status,
-			has_display, has_audio_in, has_audio_out, has_motion, has_camera,
-			last_seen_at, created_at
-		)
-		VALUES (
-			:id, :name, :type, :status,
-			:has_display, :has_audio_in, :has_audio_out, :has_motion, :has_camera,
-			:last_seen_at, :created_at
-		)
-	`, entity)
-	return err
+	var (
+		res sql.Result
+		err error
+	)
+	if entity.ID > 0 {
+		res, err = r.database.NamedExec(`
+			INSERT INTO devices (
+				id, name, type, status,
+				has_display, has_audio_in, has_audio_out, has_motion, has_camera,
+				last_seen_at, created_at
+			)
+			VALUES (
+				:id, :name, :type, :status,
+				:has_display, :has_audio_in, :has_audio_out, :has_motion, :has_camera,
+				:last_seen_at, :created_at
+			)
+		`, entity)
+	} else {
+		res, err = r.database.NamedExec(`
+			INSERT INTO devices (
+				name, type, status,
+				has_display, has_audio_in, has_audio_out, has_motion, has_camera,
+				last_seen_at, created_at
+			)
+			VALUES (
+				:name, :type, :status,
+				:has_display, :has_audio_in, :has_audio_out, :has_motion, :has_camera,
+				:last_seen_at, :created_at
+			)
+		`, entity)
+	}
+	if err != nil {
+		return err
+	}
+	if entity.ID == 0 {
+		if id, idErr := res.LastInsertId(); idErr == nil && id > 0 {
+			entity.ID = uint64(id)
+		}
+	}
+	return nil
 }
 
 // Update persists changes to an existing Device in the database.

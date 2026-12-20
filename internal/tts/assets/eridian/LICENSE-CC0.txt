@@ -1,0 +1,17 @@
+CC0 1.0 Universal (Public Domain Dedication)
+
+The acoustic instrument samples in this directory were derived (mono downmixed,
+trimmed, normalized, and resampled to 24 kHz 16-bit PCM WAV) from the following
+CC0 1.0 Public Domain sample libraries:
+
+- Versilian Community Sample Library (VCSL) — https://github.com/sgossner/VCSL
+  * ocarina.wav      <- Aerophones/Edge-blown Aerophones/Ocarina, Typical/Sustains/Sus/StdOcarina_Sus_A3.wav
+  * ocarina_vib.wav  <- Aerophones/Edge-blown Aerophones/Ocarina, Typical/Sustains/SusVib/StdOcarina_SusVib_C4.wav
+  * didgeridoo.wav   <- Aerophones/Lip Aerophones/Didgeridoo/Didgeridoo1_Sus2_Main.wav
+
+- VSCO 2 Community Edition (VSCO-2-CE) — https://github.com/sgossner/VSCO-2-CE
+  * clarinet.wav     <- Woodwinds/Clarinet/susLong/DCClar_susLong_F2_v2_rr1_sum.wav
+  * flute.wav        <- Woodwinds/Flute/susNV/LDFlute_susNV_C3_v1_1.wav
+
+All source recordings are dedicated to the Public Domain under CC0 1.0 Universal:
+https://creativecommons.org/publicdomain/zero/1.0/

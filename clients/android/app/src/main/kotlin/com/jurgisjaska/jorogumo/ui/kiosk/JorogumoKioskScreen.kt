@@ -77,8 +77,8 @@ fun JorogumoKioskScreen(
     val observer =
       LifecycleEventObserver { _, event ->
         when (event) {
-          Lifecycle.Event.ON_PAUSE -> listenerRef?.setWakePaused(true)
-          Lifecycle.Event.ON_RESUME -> listenerRef?.setWakePaused(false)
+          Lifecycle.Event.ON_PAUSE -> listenerRef?.setAppPaused(true)
+          Lifecycle.Event.ON_RESUME -> listenerRef?.setAppPaused(false)
           else -> Unit
         }
       }

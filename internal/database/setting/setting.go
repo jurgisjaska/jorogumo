@@ -1,16 +1,16 @@
 package setting
 
 import (
+	"database/sql"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 )
 
 type (
 	// Setting represents a runtime configuration entry modifiable from the admin dashboard.
 	Setting struct {
-		ID          uuid.UUID  `db:"id" json:"id"`
+		ID          uint64     `db:"id" json:"id"`
 		Key         string     `db:"setting_key" json:"setting_key"`
 		Value       string     `db:"setting_value" json:"setting_value"`
 		Description string     `db:"description" json:"description"`
@@ -24,7 +24,7 @@ type (
 
 	// SettingRepository defines persistence operations for Setting entities.
 	SettingRepository interface {
-		Find(id uuid.UUID) (*Setting, error)
+		Find(id uint64) (*Setting, error)
 		FindByKey(key string) (*Setting, error)
 		Create(entity *Setting) error
 		Update(entity *Setting) error
@@ -48,8 +48,8 @@ const settingSelectColumns = `
 	created_at, updated_at, deleted_at
 `
 
-// Find fetches a single non-deleted Setting by UUID.
-func (r *Repository) Find(id uuid.UUID) (*Setting, error) {
+// Find fetches a single non-deleted Setting by ID.
+func (r *Repository) Find(id uint64) (*Setting, error) {
 	var item Setting
 	err := r.database.Get(&item, `SELECT `+settingSelectColumns+` FROM settings WHERE id = ? AND deleted_at IS NULL`, id)
 	if err != nil {
@@ -70,18 +70,34 @@ func (r *Repository) FindByKey(key string) (*Setting, error) {
 
 // Create persists a new Setting in the database.
 func (r *Repository) Create(entity *Setting) error {
-	if entity.ID == uuid.Nil {
-		entity.ID = uuid.New()
-	}
 	if entity.CreatedAt.IsZero() {
 		entity.CreatedAt = time.Now().UTC()
 	}
 
-	_, err := r.database.NamedExec(`
-		INSERT INTO settings (id, setting_key, setting_value, description, created_at)
-		VALUES (:id, :setting_key, :setting_value, :description, :created_at)
-	`, entity)
-	return err
+	var (
+		res sql.Result
+		err error
+	)
+	if entity.ID > 0 {
+		res, err = r.database.NamedExec(`
+			INSERT INTO settings (id, setting_key, setting_value, description, created_at)
+			VALUES (:id, :setting_key, :setting_value, :description, :created_at)
+		`, entity)
+	} else {
+		res, err = r.database.NamedExec(`
+			INSERT INTO settings (setting_key, setting_value, description, created_at)
+			VALUES (:setting_key, :setting_value, :description, :created_at)
+		`, entity)
+	}
+	if err != nil {
+		return err
+	}
+	if entity.ID == 0 {
+		if id, idErr := res.LastInsertId(); idErr == nil && id > 0 {
+			entity.ID = uint64(id)
+		}
+	}
+	return nil
 }
 
 // Update persists changes to an existing Setting in the database.
@@ -103,13 +119,13 @@ func (r *Repository) Update(entity *Setting) error {
 func (r *Repository) UpsertByKey(key, value, description string) error {
 	now := time.Now().UTC()
 	_, err := r.database.Exec(`
-		INSERT INTO settings (id, setting_key, setting_value, description, created_at)
-		VALUES (?, ?, ?, ?, ?)
+		INSERT INTO settings (setting_key, setting_value, description, created_at)
+		VALUES (?, ?, ?, ?)
 		ON DUPLICATE KEY UPDATE
 			setting_value = VALUES(setting_value),
 			description = VALUES(description),
 			deleted_at = NULL,
 			updated_at = ?
-	`, uuid.New(), key, value, description, now, now)
+	`, key, value, description, now, now)
 	return err
 }

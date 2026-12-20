@@ -116,6 +116,28 @@ func TestAdminDashboardAndDeviceRoutes(t *testing.T) {
 		assert.Contains(t, body, "face-trigger")
 		assert.Contains(t, body, "JorogumoNativeTTS")
 		assert.Contains(t, body, "JorogumoNativeSTT")
+		assert.Contains(t, body, "let lastInteractionKey =")
+		assert.Contains(t, body, "hasNewInteraction")
+		assert.Contains(t, body, "isLikelySelfEcho")
+		assert.Contains(t, body, "isAssistantBusyForWake")
+	})
+
+	t.Run("seeds lastInteractionKey on /device from latest persisted interaction", func(t *testing.T) {
+		state.RecordInteraction(runtime.InteractionLog{
+			UserInput: "Hello Jarvis",
+			Response:  "At your service, sir.",
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/device", nil)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		snap := state.Snapshot()
+		require.NotEmpty(t, snap.Interactions)
+		latest := snap.Interactions[len(snap.Interactions)-1]
+		expectedKey := interactionLogKey(latest)
+		assert.Contains(t, rec.Body.String(), expectedKey)
 	})
 
 	t.Run("renders simplified face-only kiosk HTML for Android", func(t *testing.T) {
@@ -573,7 +595,13 @@ func TestAdminDashboardAndDeviceRoutes(t *testing.T) {
 		assert.Equal(t, http.StatusOK, rec.Code)
 		assert.Contains(t, rec.Body.String(), `"text":"talk demo"`)
 		assert.Contains(t, gotPrompt, "Rocky")
+		assert.Contains(t, gotPrompt, "TARS")
+		assert.Contains(t, gotPrompt, "switch to TARS")
 		assert.Contains(t, gotPrompt, "J.A.R.V.I.S.")
+		assert.Contains(t, gotPrompt, "Jurgis")
+		assert.Contains(t, gotPrompt, "Ema")
+		assert.Contains(t, gotPrompt, "Danutė")
+		assert.Contains(t, gotPrompt, "Danute")
 	})
 
 	t.Run("returns AI provider status including Gemini availability", func(t *testing.T) {
@@ -629,6 +657,7 @@ func TestAdminDashboardAndDeviceRoutes(t *testing.T) {
 		toolState := runtime.CreateState("local-mock")
 		toolHw := hardware.CreateMockController("mock", hardware.Capabilities{Display: true})
 		reg := tools.CreateDefaultRegistry()
+		reg.Register(tools.CreateCharacterInfoTool(toolState))
 		toolEngine := assistant.CreateEngine(ai.CreateMockProvider("local-mock"), reg, toolHw, toolState)
 		CreateAdmin(toolEcho, toolEngine, toolState, toolHw).SetToolRegistry(reg)
 
@@ -639,6 +668,16 @@ func TestAdminDashboardAndDeviceRoutes(t *testing.T) {
 		require.Equal(t, http.StatusOK, listRec.Code)
 		assert.Contains(t, listRec.Body.String(), `"current_time"`)
 		assert.Contains(t, listRec.Body.String(), `"disk_usage"`)
+		assert.Contains(t, listRec.Body.String(), `"character_info"`)
+
+		// Test-execute built-in character_info tool with optional parameter.
+		charTestReq := httptest.NewRequest(http.MethodPost, "/admin/tools/character_info/test", bytes.NewBufferString(`{"arguments":{"character":"tars"}}`))
+		charTestReq.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		charTestRec := httptest.NewRecorder()
+		toolEcho.ServeHTTP(charTestRec, charTestReq)
+		require.Equal(t, http.StatusOK, charTestRec.Code)
+		assert.Contains(t, charTestRec.Body.String(), `"success":true`)
+		assert.Contains(t, charTestRec.Body.String(), `TARS`)
 
 		// Toggle built-in disabled.
 		toggleReq := httptest.NewRequest(http.MethodPost, "/admin/tools/host_info/toggle", bytes.NewBufferString(`{"is_enabled":false}`))

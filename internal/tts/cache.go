@@ -2,10 +2,10 @@ package tts
 
 import (
 	"context"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 const (
@@ -32,6 +32,7 @@ type (
 	// supporting both ready clips and in-flight pipelined clips that resolve asynchronously.
 	AudioCache struct {
 		mu         sync.RWMutex
+		seq        atomic.Uint64
 		maxClips   int
 		maxBytes   int
 		totalBytes int
@@ -60,7 +61,7 @@ func CreateAudioCache(maxClips, maxBytes int) *AudioCache {
 
 // Put saves an audio payload in the cache and returns its generated clip ID.
 func (c *AudioCache) Put(data []byte, contentType string) string {
-	id := uuid.NewString()
+	id := strconv.FormatUint(c.seq.Add(1), 10)
 	c.store(id, data, contentType)
 	return id
 }
@@ -105,7 +106,7 @@ func (c *AudioCache) storeLocked(id string, clip Clip) {
 // Reserve allocates a clip ID for an in-flight background synthesis so devices can start
 // playing earlier segments immediately while later segments finish generating.
 func (c *AudioCache) Reserve() (string, func(data []byte, contentType string, err error)) {
-	id := uuid.NewString()
+	id := strconv.FormatUint(c.seq.Add(1), 10)
 	p := &pendingClip{done: make(chan struct{})}
 
 	c.mu.Lock()

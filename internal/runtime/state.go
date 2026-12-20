@@ -137,26 +137,34 @@ type (
 
 	// InteractionLog records a single prompt/response turn for live dashboard monitoring.
 	InteractionLog struct {
-		Timestamp   time.Time `json:"timestamp"`
-		DeviceID    string    `json:"device_id,omitempty"`
-		UserInput   string    `json:"user_input"`
-		Response    string    `json:"response"`
-		Expression  string    `json:"expression"`
-		ToolsUsed   []string  `json:"tools_used,omitempty"`
-		PromptChars int       `json:"prompt_chars,omitempty"`
-		Provider    string    `json:"provider,omitempty"`
-		Model       string    `json:"model,omitempty"`
-		LatencyMs   int64     `json:"latency_ms"`
+		Timestamp         time.Time `json:"timestamp"`
+		CharacterID       string    `json:"character_id,omitempty"`
+		CharacterName     string    `json:"character_name,omitempty"`
+		SpeakerID         string    `json:"speaker_id,omitempty"`
+		SpeakerName       string    `json:"speaker_name,omitempty"`
+		SpeakerConfidence float64   `json:"speaker_confidence,omitempty"`
+		DeviceID          string    `json:"device_id,omitempty"`
+		UserInput         string    `json:"user_input"`
+		Response          string    `json:"response"`
+		Expression        string    `json:"expression"`
+		ToolsUsed         []string  `json:"tools_used,omitempty"`
+		PromptChars       int       `json:"prompt_chars,omitempty"`
+		Provider          string    `json:"provider,omitempty"`
+		Model             string    `json:"model,omitempty"`
+		LatencyMs         int64     `json:"latency_ms"`
 	}
 
 	// Snapshot provides a read-only view of Jorogumo's live state for the admin dashboard and API.
 	Snapshot struct {
-		StartedAt    time.Time         `json:"started_at"`
-		Character    CharacterConfig   `json:"character"`
-		Characters   []CharacterConfig `json:"characters"`
-		Devices      []DeviceHeartbeat `json:"devices"`
-		Interactions []InteractionLog  `json:"interactions"`
-		Speech       SpeechState       `json:"speech"`
+		StartedAt     time.Time         `json:"started_at"`
+		Character     CharacterConfig   `json:"character"`
+		Characters    []CharacterConfig `json:"characters"`
+		Household     []HouseholdMember `json:"household,omitempty"`
+		ActiveSpeaker *ActiveSpeaker    `json:"active_speaker,omitempty"`
+		VoiceIDReady  bool              `json:"voice_id_ready"`
+		Devices       []DeviceHeartbeat `json:"devices"`
+		Interactions  []InteractionLog  `json:"interactions"`
+		Speech        SpeechState       `json:"speech"`
 	}
 
 	// State is a concurrency-safe store for on-the-fly configuration updates and live telemetry.
@@ -165,6 +173,8 @@ type (
 		startedAt       time.Time
 		character       CharacterConfig
 		characters      []CharacterConfig
+		household       []HouseholdMember
+		activeSpeaker   *ActiveSpeaker
 		devices         map[string]DeviceHeartbeat
 		interactions    []InteractionLog
 		bootSpeechSeq   uint64
@@ -195,6 +205,7 @@ func CreateState(model string) *State {
 		startedAt:    now,
 		character:    active,
 		characters:   starter,
+		household:    DefaultHousehold(),
 		devices:      make(map[string]DeviceHeartbeat),
 		interactions: make([]InteractionLog, 0, maxInteractionHistory),
 		utterances:   make([]SpeechUtterance, 0, maxSpeechHistory),
@@ -592,6 +603,20 @@ func (s *State) UpsertDevice(hb DeviceHeartbeat) DeviceHeartbeat {
 	return hb
 }
 
+func (s *State) characterNameByIDLocked(id string) string {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		return ""
+	}
+	if idx := s.findCharacterIndexLocked(trimmed); idx != -1 {
+		return s.characters[idx].Name
+	}
+	if s.character.ID == trimmed || strings.EqualFold(s.character.Slug, trimmed) {
+		return s.character.Name
+	}
+	return ""
+}
+
 // RecordInteraction appends an interaction entry to the bounded history buffer.
 func (s *State) RecordInteraction(entry InteractionLog) {
 	s.mu.Lock()
@@ -599,6 +624,14 @@ func (s *State) RecordInteraction(entry InteractionLog) {
 
 	if entry.Timestamp.IsZero() {
 		entry.Timestamp = time.Now().UTC()
+	}
+	entry.CharacterID = strings.TrimSpace(entry.CharacterID)
+	entry.CharacterName = strings.TrimSpace(entry.CharacterName)
+	if entry.CharacterID == "" && entry.CharacterName == "" {
+		entry.CharacterID = s.character.ID
+		entry.CharacterName = s.character.Name
+	} else if entry.CharacterName == "" {
+		entry.CharacterName = s.characterNameByIDLocked(entry.CharacterID)
 	}
 	s.interactions = append(s.interactions, entry)
 	if len(s.interactions) > maxInteractionHistory {
@@ -621,8 +654,61 @@ func (s *State) LoadInteractions(entries []InteractionLog) {
 	}
 	loaded := make([]InteractionLog, len(entries))
 	copy(loaded, entries)
+	for i := range loaded {
+		loaded[i].CharacterID = strings.TrimSpace(loaded[i].CharacterID)
+		loaded[i].CharacterName = strings.TrimSpace(loaded[i].CharacterName)
+		if loaded[i].CharacterName == "" && loaded[i].CharacterID != "" {
+			loaded[i].CharacterName = s.characterNameByIDLocked(loaded[i].CharacterID)
+		}
+	}
 	s.interactions = loaded
 	s.notifyLocked()
+}
+
+// SetHousehold updates the live household member roster and broadcasts a state snapshot.
+func (s *State) SetHousehold(members []HouseholdMember) {
+	s.mu.Lock()
+	s.household = cloneHouseholdMembers(members)
+	SetLiveHousehold(s.household)
+	s.notifyLocked()
+	s.mu.Unlock()
+}
+
+// Household returns a copy of the live household roster.
+func (s *State) Household() []HouseholdMember {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.household) == 0 {
+		return DefaultHousehold()
+	}
+	return cloneHouseholdMembers(s.household)
+}
+
+// SetActiveSpeaker updates the most recently detected household speaker.
+func (s *State) SetActiveSpeaker(speaker *ActiveSpeaker) {
+	s.mu.Lock()
+	if speaker == nil || strings.TrimSpace(speaker.Name) == "" {
+		s.activeSpeaker = nil
+	} else {
+		cp := *speaker
+		if cp.DetectedAt.IsZero() {
+			cp.DetectedAt = time.Now().UTC()
+		}
+		s.activeSpeaker = &cp
+	}
+	s.notifyLocked()
+	s.mu.Unlock()
+}
+
+// ActiveSpeaker returns a copy of the most recently detected household speaker, if any.
+func (s *State) ActiveSpeaker() *ActiveSpeaker {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.activeSpeaker == nil {
+		return nil
+	}
+	cp := *s.activeSpeaker
+	return &cp
 }
 
 // Snapshot returns a thread-safe copy of live config, connected devices, recent interactions, and speech state.
@@ -675,12 +761,29 @@ func (s *State) Snapshot() Snapshot {
 		utterances[i] = u
 	}
 
+	household := cloneHouseholdMembers(s.household)
+	voiceIDReady := false
+	for _, m := range household {
+		if m.Enrolled && m.SampleCount > 0 {
+			voiceIDReady = true
+			break
+		}
+	}
+	var activeSpeaker *ActiveSpeaker
+	if s.activeSpeaker != nil {
+		cp := *s.activeSpeaker
+		activeSpeaker = &cp
+	}
+
 	return Snapshot{
-		StartedAt:    s.startedAt,
-		Character:    charCopy,
-		Characters:   characters,
-		Devices:      devices,
-		Interactions: interactions,
+		StartedAt:     s.startedAt,
+		Character:     charCopy,
+		Characters:    characters,
+		Household:     household,
+		ActiveSpeaker: activeSpeaker,
+		VoiceIDReady:  voiceIDReady,
+		Devices:       devices,
+		Interactions:  interactions,
 		Speech: SpeechState{
 			InitialID:  s.bootSpeechSeq,
 			LatestID:   s.speechSeq,

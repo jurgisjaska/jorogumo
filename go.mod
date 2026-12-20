@@ -6,7 +6,6 @@ require (
 	github.com/go-playground/validator/v10 v10.30.6
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/golang-jwt/jwt/v5 v5.3.1
-	github.com/google/uuid v1.6.0
 	github.com/jmoiron/sqlx v1.4.0
 	github.com/joho/godotenv v1.5.1
 	github.com/knights-analytics/hugot v0.9.1
@@ -33,6 +32,7 @@ require (
 	github.com/gomlx/go-xla v0.4.41 // indirect
 	github.com/gomlx/gomlx v0.28.48 // indirect
 	github.com/gomlx/onnx-gomlx v0.5.45 // indirect
+	github.com/google/uuid v1.6.0 // indirect
 	github.com/knights-analytics/ortgenai v0.3.6 // indirect
 	github.com/leodido/go-urn v1.5.0 // indirect
 	github.com/microsoft/onnxruntime/go v0.0.0-20261212055758-f7dc7e6c9ae7 // indirect

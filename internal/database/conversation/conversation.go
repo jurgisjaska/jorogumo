@@ -5,16 +5,15 @@ import (
 	"errors"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 )
 
 type (
 	// Conversation represents a persisted multi-turn dialogue session with a character.
 	Conversation struct {
-		ID               uuid.UUID  `db:"id" json:"id"`
-		CharacterID      uuid.UUID  `db:"character_id" json:"character_id"`
-		DeviceID         *uuid.UUID `db:"device_id" json:"device_id,omitempty"`
+		ID               uint64     `db:"id" json:"id"`
+		CharacterID      uint64     `db:"character_id" json:"character_id"`
+		DeviceID         *uint64    `db:"device_id" json:"device_id,omitempty"`
 		DeviceLabel      string     `db:"device_label" json:"device_label,omitempty"`
 		Title            *string    `db:"title" json:"title,omitempty"`
 		EndedAt          *time.Time `db:"ended_at" json:"ended_at,omitempty"`
@@ -30,15 +29,15 @@ type (
 
 	// ConversationRepository defines persistence operations for Conversation entities.
 	ConversationRepository interface {
-		Find(id uuid.UUID) (*Conversation, error)
-		FindLatestByCharacterID(characterID uuid.UUID) (*Conversation, error)
+		Find(id uint64) (*Conversation, error)
+		FindLatestByCharacterID(characterID uint64) (*Conversation, error)
 		FindMany(limit int) (Conversations, error)
-		FindManyByCharacterID(characterID uuid.UUID, limit int) (Conversations, error)
+		FindManyByCharacterID(characterID uint64, limit int) (Conversations, error)
 		Create(entity *Conversation) error
 		Update(entity *Conversation) error
-		Touch(id uuid.UUID) error
-		End(id uuid.UUID, endedAt time.Time, deviceLabel, userInput string) error
-		Delete(id uuid.UUID) error
+		Touch(id uint64) error
+		End(id uint64, endedAt time.Time, deviceLabel, userInput string) error
+		Delete(id uint64) error
 	}
 
 	// Repository manages Conversation data in MariaDB.
@@ -52,8 +51,8 @@ func CreateConversation(d *sqlx.DB) *Repository {
 	return &Repository{database: d}
 }
 
-// Find fetches a single non-deleted Conversation by UUID.
-func (r *Repository) Find(id uuid.UUID) (*Conversation, error) {
+// Find fetches a single non-deleted Conversation by ID.
+func (r *Repository) Find(id uint64) (*Conversation, error) {
 	var item Conversation
 	err := r.database.Get(&item, `SELECT * FROM conversations WHERE id = ? AND deleted_at IS NULL`, id)
 	if err != nil {
@@ -64,13 +63,13 @@ func (r *Repository) Find(id uuid.UUID) (*Conversation, error) {
 
 // FindLatestByCharacterID returns the most recently active non-deleted Conversation for a character,
 // or (nil, nil) if none exist yet.
-func (r *Repository) FindLatestByCharacterID(characterID uuid.UUID) (*Conversation, error) {
+func (r *Repository) FindLatestByCharacterID(characterID uint64) (*Conversation, error) {
 	var item Conversation
 	err := r.database.Get(&item, `
 		SELECT *
 		FROM conversations
 		WHERE character_id = ? AND deleted_at IS NULL
-		ORDER BY COALESCE(updated_at, created_at) DESC, created_at DESC
+		ORDER BY COALESCE(updated_at, created_at) DESC, created_at DESC, id DESC
 		LIMIT 1
 	`, characterID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -92,7 +91,7 @@ func (r *Repository) FindMany(limit int) (Conversations, error) {
 		SELECT *
 		FROM conversations
 		WHERE deleted_at IS NULL
-		ORDER BY COALESCE(updated_at, created_at) DESC, created_at DESC
+		ORDER BY COALESCE(updated_at, created_at) DESC, created_at DESC, id DESC
 		LIMIT ?
 	`, limit)
 	if err != nil {
@@ -102,7 +101,7 @@ func (r *Repository) FindMany(limit int) (Conversations, error) {
 }
 
 // FindManyByCharacterID fetches recent non-deleted conversations for a specific character.
-func (r *Repository) FindManyByCharacterID(characterID uuid.UUID, limit int) (Conversations, error) {
+func (r *Repository) FindManyByCharacterID(characterID uint64, limit int) (Conversations, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -111,7 +110,7 @@ func (r *Repository) FindManyByCharacterID(characterID uuid.UUID, limit int) (Co
 		SELECT *
 		FROM conversations
 		WHERE character_id = ? AND deleted_at IS NULL
-		ORDER BY COALESCE(updated_at, created_at) DESC, created_at DESC
+		ORDER BY COALESCE(updated_at, created_at) DESC, created_at DESC, id DESC
 		LIMIT ?
 	`, characterID, limit)
 	if err != nil {
@@ -122,30 +121,50 @@ func (r *Repository) FindManyByCharacterID(characterID uuid.UUID, limit int) (Co
 
 // Create persists a new Conversation in the database.
 func (r *Repository) Create(entity *Conversation) error {
-	if entity.ID == uuid.Nil {
-		if id, err := uuid.NewV7(); err == nil {
-			entity.ID = id
-		} else {
-			entity.ID = uuid.New()
-		}
-	}
 	if entity.CreatedAt.IsZero() {
 		entity.CreatedAt = time.Now().UTC()
 	}
 
-	_, err := r.database.NamedExec(`
-		INSERT INTO conversations (
-			id, character_id, device_id, device_label, title,
-			ended_at, ended_by_input, ended_device_label,
-			created_at, updated_at
-		)
-		VALUES (
-			:id, :character_id, :device_id, :device_label, :title,
-			:ended_at, :ended_by_input, :ended_device_label,
-			:created_at, :updated_at
-		)
-	`, entity)
-	return err
+	var (
+		res sql.Result
+		err error
+	)
+	if entity.ID > 0 {
+		res, err = r.database.NamedExec(`
+			INSERT INTO conversations (
+				id, character_id, device_id, device_label, title,
+				ended_at, ended_by_input, ended_device_label,
+				created_at, updated_at
+			)
+			VALUES (
+				:id, :character_id, :device_id, :device_label, :title,
+				:ended_at, :ended_by_input, :ended_device_label,
+				:created_at, :updated_at
+			)
+		`, entity)
+	} else {
+		res, err = r.database.NamedExec(`
+			INSERT INTO conversations (
+				character_id, device_id, device_label, title,
+				ended_at, ended_by_input, ended_device_label,
+				created_at, updated_at
+			)
+			VALUES (
+				:character_id, :device_id, :device_label, :title,
+				:ended_at, :ended_by_input, :ended_device_label,
+				:created_at, :updated_at
+			)
+		`, entity)
+	}
+	if err != nil {
+		return err
+	}
+	if entity.ID == 0 {
+		if id, idErr := res.LastInsertId(); idErr == nil && id > 0 {
+			entity.ID = uint64(id)
+		}
+	}
+	return nil
 }
 
 // Update persists changes to an existing Conversation in the database.
@@ -168,7 +187,7 @@ func (r *Repository) Update(entity *Conversation) error {
 }
 
 // Touch refreshes a conversation's updated_at timestamp.
-func (r *Repository) Touch(id uuid.UUID) error {
+func (r *Repository) Touch(id uint64) error {
 	now := time.Now().UTC()
 	_, err := r.database.Exec(`
 		UPDATE conversations
@@ -179,7 +198,7 @@ func (r *Repository) Touch(id uuid.UUID) error {
 }
 
 // End marks a conversation as ended without writing a synthetic message row.
-func (r *Repository) End(id uuid.UUID, endedAt time.Time, deviceLabel, userInput string) error {
+func (r *Repository) End(id uint64, endedAt time.Time, deviceLabel, userInput string) error {
 	if endedAt.IsZero() {
 		endedAt = time.Now().UTC()
 	}
@@ -202,7 +221,7 @@ func (r *Repository) End(id uuid.UUID, endedAt time.Time, deviceLabel, userInput
 }
 
 // Delete soft-deletes a conversation.
-func (r *Repository) Delete(id uuid.UUID) error {
+func (r *Repository) Delete(id uint64) error {
 	now := time.Now().UTC()
 	_, err := r.database.Exec(`
 		UPDATE conversations

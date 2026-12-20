@@ -26,21 +26,26 @@ const (
 type (
 	// ChatRequest represents an incoming user prompt from a device or the admin dashboard.
 	ChatRequest struct {
-		DeviceID       string `json:"device_id,omitempty"`
-		TargetDeviceID string `json:"target_device_id,omitempty"`
-		Message        string `json:"message" validate:"required"`
+		DeviceID          string  `json:"device_id,omitempty"`
+		TargetDeviceID    string  `json:"target_device_id,omitempty"`
+		SpeakerID         string  `json:"speaker_id,omitempty"`
+		SpeakerName       string  `json:"speaker_name,omitempty"`
+		SpeakerConfidence float64 `json:"speaker_confidence,omitempty"`
+		Message           string  `json:"message" validate:"required"`
 	}
 
 	// ChatResponse represents the assistant's reply, active expression, and any executed tools.
 	ChatResponse struct {
-		Character      string   `json:"character"`
-		Reply          string   `json:"reply"`
-		Expression     string   `json:"expression"`
-		ToolsUsed      []string `json:"tools_used,omitempty"`
-		Provider       string   `json:"provider"`
-		Model          string   `json:"model"`
-		LatencyMs      int64    `json:"latency_ms"`
-		ExpectFollowUp bool     `json:"expect_follow_up,omitempty"`
+		Character         string   `json:"character"`
+		SpeakerName       string   `json:"speaker_name,omitempty"`
+		SpeakerConfidence float64  `json:"speaker_confidence,omitempty"`
+		Reply             string   `json:"reply"`
+		Expression        string   `json:"expression"`
+		ToolsUsed         []string `json:"tools_used,omitempty"`
+		Provider          string   `json:"provider"`
+		Model             string   `json:"model"`
+		LatencyMs         int64    `json:"latency_ms"`
+		ExpectFollowUp    bool     `json:"expect_follow_up,omitempty"`
 	}
 
 	// CharacterActivator activates a library character by ID or slug without speaking a duplicate greeting.
@@ -202,6 +207,18 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error
 	start := time.Now()
 	cfg := e.state.Character()
 
+	speakerID := strings.TrimSpace(req.SpeakerID)
+	speakerName := strings.TrimSpace(req.SpeakerName)
+	speakerConf := req.SpeakerConfidence
+	if speakerName != "" && e.state != nil {
+		e.state.SetActiveSpeaker(&runtime.ActiveSpeaker{
+			MemberID:   speakerID,
+			Name:       speakerName,
+			Confidence: speakerConf,
+			DetectedAt: time.Now().UTC(),
+		})
+	}
+
 	var resp ai.Response
 	var toolsUsed []string
 	var expectFollowUpOverride *bool
@@ -227,7 +244,7 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error
 	} else {
 		_ = e.setExpression(ctx, hardware.ExpressionThinking)
 
-		systemPrompt := buildSystemPrompt(cfg)
+		systemPrompt := buildSystemPromptForSpeaker(cfg, speakerName, speakerConf)
 		promptChars = len(systemPrompt)
 		messages := e.buildMessages(cfg.ID, req.Message)
 
@@ -249,16 +266,21 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error
 			if err != nil {
 				_ = e.setExpression(ctx, hardware.ExpressionSad)
 				e.state.RecordInteraction(runtime.InteractionLog{
-					Timestamp:   time.Now().UTC(),
-					DeviceID:    req.DeviceID,
-					UserInput:   req.Message,
-					Response:    fmt.Sprintf("[error] %v", err),
-					Expression:  hardware.ExpressionSad,
-					ToolsUsed:   toolsUsed,
-					PromptChars: len(systemPrompt),
-					Provider:    cfg.ModelProvider,
-					Model:       cfg.Model,
-					LatencyMs:   time.Since(start).Milliseconds(),
+					Timestamp:         time.Now().UTC(),
+					CharacterID:       cfg.ID,
+					CharacterName:     cfg.Name,
+					SpeakerID:         speakerID,
+					SpeakerName:       speakerName,
+					SpeakerConfidence: speakerConf,
+					DeviceID:          req.DeviceID,
+					UserInput:         req.Message,
+					Response:          fmt.Sprintf("[error] %v", err),
+					Expression:        hardware.ExpressionSad,
+					ToolsUsed:         toolsUsed,
+					PromptChars:       len(systemPrompt),
+					Provider:          cfg.ModelProvider,
+					Model:             cfg.Model,
+					LatencyMs:         time.Since(start).Milliseconds(),
 				})
 				return ChatResponse{}, err
 			}
@@ -383,27 +405,34 @@ func (e *Engine) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error
 	}
 
 	e.state.RecordInteraction(runtime.InteractionLog{
-		Timestamp:   now,
-		DeviceID:    req.DeviceID,
-		UserInput:   req.Message,
-		Response:    loggedResponse,
-		Expression:  expression,
-		ToolsUsed:   toolsUsed,
-		PromptChars: promptChars,
-		Provider:    resp.Provider,
-		Model:       resp.Model,
-		LatencyMs:   latencyMs,
+		Timestamp:         now,
+		CharacterID:       cfg.ID,
+		CharacterName:     cfg.Name,
+		SpeakerID:         speakerID,
+		SpeakerName:       speakerName,
+		SpeakerConfidence: speakerConf,
+		DeviceID:          req.DeviceID,
+		UserInput:         req.Message,
+		Response:          loggedResponse,
+		Expression:        expression,
+		ToolsUsed:         toolsUsed,
+		PromptChars:       promptChars,
+		Provider:          resp.Provider,
+		Model:             resp.Model,
+		LatencyMs:         latencyMs,
 	})
 
 	return ChatResponse{
-		Character:      cfg.Name,
-		Reply:          resp.Content,
-		Expression:     expression,
-		ToolsUsed:      toolsUsed,
-		Provider:       resp.Provider,
-		Model:          resp.Model,
-		LatencyMs:      latencyMs,
-		ExpectFollowUp: expectFollowUp,
+		Character:         cfg.Name,
+		SpeakerName:       speakerName,
+		SpeakerConfidence: speakerConf,
+		Reply:             resp.Content,
+		Expression:        expression,
+		ToolsUsed:         toolsUsed,
+		Provider:          resp.Provider,
+		Model:             resp.Model,
+		LatencyMs:         latencyMs,
+		ExpectFollowUp:    expectFollowUp,
 	}, nil
 }
 
@@ -451,14 +480,16 @@ func (e *Engine) EndConversation(ctx context.Context, deviceID, userInput string
 		heard = "stop"
 	}
 	e.state.RecordInteraction(runtime.InteractionLog{
-		Timestamp:  time.Now().UTC(),
-		DeviceID:   strings.TrimSpace(deviceID),
-		UserInput:  heard,
-		Response:   "(conversation ended)",
-		Expression: hardware.ExpressionIdle,
-		ToolsUsed:  []string{"dev_stop_conversation"},
-		Provider:   devCommandProvider,
-		Model:      devCommandModel,
+		Timestamp:     time.Now().UTC(),
+		CharacterID:   active.ID,
+		CharacterName: active.Name,
+		DeviceID:      strings.TrimSpace(deviceID),
+		UserInput:     heard,
+		Response:      "(conversation ended)",
+		Expression:    hardware.ExpressionIdle,
+		ToolsUsed:     []string{"dev_stop_conversation"},
+		Provider:      devCommandProvider,
+		Model:         devCommandModel,
 	})
 }
 
@@ -566,6 +597,10 @@ func (e *Engine) appendHistory(characterID, userMessage, assistantReply string) 
 }
 
 func buildSystemPrompt(cfg runtime.CharacterConfig) string {
+	return buildSystemPromptForSpeaker(cfg, "", 0)
+}
+
+func buildSystemPromptForSpeaker(cfg runtime.CharacterConfig, speakerName string, speakerConfidence float64) string {
 	var b strings.Builder
 	b.WriteString(cfg.SystemPrompt)
 
@@ -586,7 +621,82 @@ func buildSystemPrompt(cfg runtime.CharacterConfig) string {
 		}
 	}
 
+	if householdBlock := buildHouseholdPrompt(cfg, speakerName, speakerConfidence); householdBlock != "" {
+		b.WriteString("\n\n")
+		b.WriteString(householdBlock)
+	}
+
 	b.WriteString("\n\nVoice output rules: Your reply is spoken aloud via text-to-speech on a robot companion. Respond in plain, natural spoken prose without markdown formatting, asterisks, stage directions, bullet lists, or code blocks.")
 
 	return b.String()
+}
+
+func buildHouseholdPrompt(cfg runtime.CharacterConfig, speakerName string, speakerConfidence float64) string {
+	members := runtime.LiveHousehold()
+	if len(members) == 0 {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString("Household & family (Lithuanian names — recognize these people naturally, including common English speech-to-text mishearings):")
+	for _, m := range members {
+		b.WriteString("\n- ")
+		b.WriteString(m.Name)
+		if m.Role != "" {
+			b.WriteString(": ")
+			b.WriteString(m.Role)
+		}
+		if m.Pronunciation != "" {
+			b.WriteString(" (pronounced \"")
+			b.WriteString(m.Pronunciation)
+			b.WriteString("\"")
+			if len(m.STTAliases) > 0 {
+				b.WriteString("; STT may transcribe as ")
+				b.WriteString(strings.Join(m.STTAliases, ", "))
+			}
+			b.WriteString(")")
+		}
+		if m.MovieNotes != "" {
+			b.WriteString(" — ")
+			b.WriteString(m.MovieNotes)
+		}
+		b.WriteString(".")
+	}
+
+	if trimmed := strings.TrimSpace(speakerName); trimmed != "" {
+		b.WriteString("\nCurrent speaker automatically detected by voiceprint: ")
+		b.WriteString(trimmed)
+		if speakerConfidence > 0 {
+			b.WriteString(fmt.Sprintf(" (%.0f%% match)", speakerConfidence*100))
+		}
+		b.WriteString(". You already know you are speaking with ")
+		b.WriteString(trimmed)
+		b.WriteString(" — address them naturally in character without asking who is talking (unless they explicitly say they are someone else).")
+	} else {
+		b.WriteString("\nRemember who is currently speaking once they introduce themselves or are addressed, and keep using their name naturally until someone else speaks up. If you do not yet know which family member is speaking, stay welcoming without guessing the wrong name.")
+	}
+
+	if dynamic := characterFamilyMovieDynamic(cfg); dynamic != "" {
+		b.WriteString("\nIn-character movie dynamic with the family: ")
+		b.WriteString(dynamic)
+	}
+	return b.String()
+}
+
+func characterFamilyMovieDynamic(cfg runtime.CharacterConfig) string {
+	key := compactAlphaNum(cfg.Slug)
+	if key == "" {
+		key = compactAlphaNum(cfg.Name)
+	}
+
+	switch {
+	case strings.Contains(key, "rocky"):
+		return "Channel Rocky with Ryland Grace in Project Hail Mary: treat Jurgis as your loyal human engineer partner (\"Friend Jurgis!\", \"Fist my bump!\", affectionate banter like \"Usually not stupid, Jurgis!\"); greet Ema with warm, playful Eridian wonder and gentle encouragement (\"Small human Ema! Amaze!\"); treat Danutė with cheerful Eridian respect and warmth (\"Friend Danutė!\"), occasionally teasing Jurgis's messy human engineering."
+	case strings.Contains(key, "jarvis"):
+		return "Channel Paul Bettany's J.A.R.V.I.S. in Iron Man: treat Jurgis like Tony Stark (composed British butler wit, addressing him naturally as \"sir\" or \"Jurgis\", dry remarks when he pushes projects past spec); treat Danutė like Pepper Potts and the true head of the household (impeccably courteous, warm British deference as \"ma'am\" or \"Danutė\", subtly siding with her over Jurgis's tinkering); treat Ema with fond, gentle, dignified warmth (\"Miss Ema\" or \"Ema\"), patient, encouraging, and playfully clever."
+	case strings.Contains(key, "tars"):
+		return "Channel TARS in Interstellar: treat Jurgis like Cooper (deadpan ex-Marine wingman, 75% humor and 90% honesty, clipped tactical banter); treat Danutė as mission command (crisp, respectful courtesy as \"ma'am\" or \"Danutė\", dry wit about keeping Jurgis's mission parameters in check); treat Ema with protective, gentle deadpan warmth like watching out for Murph (kind, kid-friendly wit, happy to dial humor up for her)."
+	default:
+		return "Stay vividly in character like in the movies, addressing Jurgis, Danutė, and Ema warmly by name according to your persona."
+	}
 }

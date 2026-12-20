@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jurgisjaska/jorogumo/internal/ai"
 	"github.com/jurgisjaska/jorogumo/internal/database/conversation"
 	"github.com/jurgisjaska/jorogumo/internal/database/message"
@@ -16,15 +15,16 @@ import (
 )
 
 type stubConvRepo struct {
-	items map[uuid.UUID]conversation.Conversation
-	order []uuid.UUID
+	items  map[uint64]conversation.Conversation
+	order  []uint64
+	nextID uint64
 }
 
 func newStubConvRepo() *stubConvRepo {
-	return &stubConvRepo{items: make(map[uuid.UUID]conversation.Conversation)}
+	return &stubConvRepo{items: make(map[uint64]conversation.Conversation)}
 }
 
-func (r *stubConvRepo) Find(id uuid.UUID) (*conversation.Conversation, error) {
+func (r *stubConvRepo) Find(id uint64) (*conversation.Conversation, error) {
 	c, ok := r.items[id]
 	if !ok || c.DeletedAt != nil {
 		return nil, ErrConversationNotFound
@@ -32,7 +32,7 @@ func (r *stubConvRepo) Find(id uuid.UUID) (*conversation.Conversation, error) {
 	return &c, nil
 }
 
-func (r *stubConvRepo) FindLatestByCharacterID(characterID uuid.UUID) (*conversation.Conversation, error) {
+func (r *stubConvRepo) FindLatestByCharacterID(characterID uint64) (*conversation.Conversation, error) {
 	items, err := r.FindManyByCharacterID(characterID, 1)
 	if err != nil || len(items) == 0 {
 		return nil, err
@@ -55,7 +55,7 @@ func (r *stubConvRepo) FindMany(limit int) (conversation.Conversations, error) {
 	return out, nil
 }
 
-func (r *stubConvRepo) FindManyByCharacterID(characterID uuid.UUID, limit int) (conversation.Conversations, error) {
+func (r *stubConvRepo) FindManyByCharacterID(characterID uint64, limit int) (conversation.Conversations, error) {
 	all, err := r.FindMany(0)
 	if err != nil {
 		return nil, err
@@ -73,8 +73,11 @@ func (r *stubConvRepo) FindManyByCharacterID(characterID uuid.UUID, limit int) (
 }
 
 func (r *stubConvRepo) Create(entity *conversation.Conversation) error {
-	if entity.ID == uuid.Nil {
-		entity.ID = newOrderedUUID()
+	if entity.ID == 0 {
+		r.nextID++
+		entity.ID = r.nextID
+	} else if entity.ID > r.nextID {
+		r.nextID = entity.ID
 	}
 	r.items[entity.ID] = *entity
 	r.order = append(r.order, entity.ID)
@@ -86,7 +89,7 @@ func (r *stubConvRepo) Update(entity *conversation.Conversation) error {
 	return nil
 }
 
-func (r *stubConvRepo) Touch(id uuid.UUID) error {
+func (r *stubConvRepo) Touch(id uint64) error {
 	c, ok := r.items[id]
 	if !ok {
 		return nil
@@ -97,7 +100,7 @@ func (r *stubConvRepo) Touch(id uuid.UUID) error {
 	return nil
 }
 
-func (r *stubConvRepo) End(id uuid.UUID, endedAt time.Time, deviceLabel, userInput string) error {
+func (r *stubConvRepo) End(id uint64, endedAt time.Time, deviceLabel, userInput string) error {
 	c, ok := r.items[id]
 	if !ok {
 		return nil
@@ -114,7 +117,7 @@ func (r *stubConvRepo) End(id uuid.UUID, endedAt time.Time, deviceLabel, userInp
 	return nil
 }
 
-func (r *stubConvRepo) Delete(id uuid.UUID) error {
+func (r *stubConvRepo) Delete(id uint64) error {
 	c, ok := r.items[id]
 	if !ok {
 		return ErrConversationNotFound
@@ -126,14 +129,15 @@ func (r *stubConvRepo) Delete(id uuid.UUID) error {
 }
 
 type stubMsgRepo struct {
-	items map[uuid.UUID]message.Messages
+	items  map[uint64]message.Messages
+	nextID uint64
 }
 
 func newStubMsgRepo() *stubMsgRepo {
-	return &stubMsgRepo{items: make(map[uuid.UUID]message.Messages)}
+	return &stubMsgRepo{items: make(map[uint64]message.Messages)}
 }
 
-func (r *stubMsgRepo) Find(id uuid.UUID) (*message.Message, error) {
+func (r *stubMsgRepo) Find(id uint64) (*message.Message, error) {
 	for _, list := range r.items {
 		for _, m := range list {
 			if m.ID == id {
@@ -145,7 +149,7 @@ func (r *stubMsgRepo) Find(id uuid.UUID) (*message.Message, error) {
 	return nil, ErrConversationNotFound
 }
 
-func (r *stubMsgRepo) FindManyByConversationID(conversationID uuid.UUID, limit int) (message.Messages, error) {
+func (r *stubMsgRepo) FindManyByConversationID(conversationID uint64, limit int) (message.Messages, error) {
 	list := append(message.Messages(nil), r.items[conversationID]...)
 	if limit > 0 && len(list) > limit {
 		list = list[:limit]
@@ -153,7 +157,7 @@ func (r *stubMsgRepo) FindManyByConversationID(conversationID uuid.UUID, limit i
 	return list, nil
 }
 
-func (r *stubMsgRepo) FindRecentByConversationID(conversationID uuid.UUID, limit int) (message.Messages, error) {
+func (r *stubMsgRepo) FindRecentByConversationID(conversationID uint64, limit int) (message.Messages, error) {
 	list := append(message.Messages(nil), r.items[conversationID]...)
 	if limit > 0 && len(list) > limit {
 		list = list[len(list)-limit:]
@@ -162,8 +166,11 @@ func (r *stubMsgRepo) FindRecentByConversationID(conversationID uuid.UUID, limit
 }
 
 func (r *stubMsgRepo) Create(entity *message.Message) error {
-	if entity.ID == uuid.Nil {
-		entity.ID = newOrderedUUID()
+	if entity.ID == 0 {
+		r.nextID++
+		entity.ID = r.nextID
+	} else if entity.ID > r.nextID {
+		r.nextID = entity.ID
 	}
 	r.items[entity.ConversationID] = append(r.items[entity.ConversationID], *entity)
 	return nil
@@ -182,11 +189,12 @@ func (r *stubMsgRepo) Update(entity *message.Message) error {
 }
 
 type stubSpeechRepo struct {
-	items speech.Utterances
-	seq   uint64
+	items  speech.Utterances
+	seq    uint64
+	nextID uint64
 }
 
-func (r *stubSpeechRepo) Find(id uuid.UUID) (*speech.Utterance, error) {
+func (r *stubSpeechRepo) Find(id uint64) (*speech.Utterance, error) {
 	for i := range r.items {
 		if r.items[i].ID == id {
 			cp := r.items[i]
@@ -205,8 +213,11 @@ func (r *stubSpeechRepo) FindRecent(limit int) (speech.Utterances, error) {
 }
 
 func (r *stubSpeechRepo) Create(entity *speech.Utterance) error {
-	if entity.ID == uuid.Nil {
-		entity.ID = newOrderedUUID()
+	if entity.ID == 0 {
+		r.nextID++
+		entity.ID = r.nextID
+	} else if entity.ID > r.nextID {
+		r.nextID = entity.ID
 	}
 	if entity.SequenceNo <= r.seq {
 		r.seq++
@@ -223,7 +234,7 @@ func TestConversationServicePersistenceLifecycle(t *testing.T) {
 	msgRepo := newStubMsgRepo()
 	svc := CreateService(convRepo, msgRepo)
 
-	rockyID := "22222222-2222-2222-2222-222222222201"
+	rockyID := runtime.StarterRockyID
 	t0 := time.Now().UTC().Add(-2 * time.Minute)
 
 	// 1. Record first turn creates a new conversation with derived title and typed message columns.
@@ -270,11 +281,13 @@ func TestConversationServicePersistenceLifecycle(t *testing.T) {
 	interactions, err := svc.LoadRecentInteractions(50)
 	require.NoError(t, err)
 	require.Len(t, interactions, 2)
+	assert.Equal(t, rockyID, interactions[0].CharacterID)
 	assert.Equal(t, "My name is Jurgis and I live in Lithuania.", interactions[0].UserInput)
 	assert.Equal(t, "Amaze! Nice to meet you, Jurgis!", interactions[0].Response)
 	assert.Equal(t, "android-kiosk-1", interactions[0].DeviceID)
 	assert.Equal(t, "gemini-3.5-flash-lite", interactions[0].Model)
 	assert.Equal(t, []string{"system_info"}, interactions[0].ToolsUsed)
+	assert.Equal(t, rockyID, interactions[1].CharacterID)
 	assert.Equal(t, "What is my name?", interactions[1].UserInput)
 
 	// 5. Ending conversation sets conversations.ended_at (no synthetic system message row).

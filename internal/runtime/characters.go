@@ -4,18 +4,18 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
-	"github.com/google/uuid"
 	"github.com/jurgisjaska/jorogumo/internal/hardware"
 )
 
 const (
-	StarterRockyID  = "22222222-2222-2222-2222-222222222201"
-	StarterTARSID   = "22222222-2222-2222-2222-222222222202"
-	StarterJarvisID = "22222222-2222-2222-2222-222222222203"
+	StarterRockyID  = "1"
+	StarterTARSID   = "2"
+	StarterJarvisID = "3"
 )
 
 var (
@@ -456,7 +456,7 @@ func (s *State) LoadCharacters(chars []CharacterConfig) {
 	for _, raw := range chars {
 		c := normalizeLibraryCharacter(raw, fallbackModel)
 		if strings.TrimSpace(c.ID) == "" {
-			c.ID = uuid.NewString()
+			c.ID = nextNumericCharacterID(loaded)
 		}
 		if strings.TrimSpace(c.Slug) == "" {
 			c.Slug = SlugifyCharacter(c.Name)
@@ -475,6 +475,11 @@ func (s *State) LoadCharacters(chars []CharacterConfig) {
 	}
 
 	s.characters = loaded
+	for i := range s.interactions {
+		if s.interactions[i].CharacterName == "" && s.interactions[i].CharacterID != "" {
+			s.interactions[i].CharacterName = s.characterNameByIDLocked(s.interactions[i].CharacterID)
+		}
+	}
 	active := cloneCharacter(loaded[activeIdx])
 	active.Expression = hardware.ExpressionIdle
 	if active.DefaultExpression != "" {
@@ -497,7 +502,7 @@ func (s *State) Characters() []CharacterConfig {
 	return out
 }
 
-// FindCharacter looks up a character in the library by UUID or slug.
+// FindCharacter looks up a character in the library by ID or slug.
 func (s *State) FindCharacter(idOrSlug string) (CharacterConfig, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -520,7 +525,7 @@ func (s *State) CreateCharacter(input CharacterConfig) (CharacterConfig, error) 
 
 	c := normalizeLibraryCharacter(input, s.character.Model)
 	if strings.TrimSpace(c.ID) == "" {
-		c.ID = uuid.NewString()
+		c.ID = nextNumericCharacterID(s.characters)
 	}
 	slugBase := c.Slug
 	if strings.TrimSpace(slugBase) == "" {
@@ -663,7 +668,7 @@ func (s *State) DuplicateCharacter(idOrSlug string) (CharacterConfig, error) {
 	}
 
 	src := cloneCharacter(s.characters[idx])
-	src.ID = uuid.NewString()
+	src.ID = nextNumericCharacterID(s.characters)
 	src.Name = src.Name + " Copy"
 	src.Slug = s.uniqueSlugLocked(src.Slug+"-copy", "")
 	src.IsActive = false
@@ -709,4 +714,35 @@ func (s *State) DeleteCharacter(idOrSlug string) (CharacterConfig, error) {
 
 	s.notifyLocked()
 	return cloneCharacter(s.character), nil
+}
+
+// SetCharacterID updates a library character's ID (for example after MariaDB AUTO_INCREMENT assignment).
+func (s *State) SetCharacterID(oldID, newID string) {
+	oldID = strings.TrimSpace(oldID)
+	newID = strings.TrimSpace(newID)
+	if oldID == "" || newID == "" || oldID == newID {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.characters {
+		if s.characters[i].ID == oldID {
+			s.characters[i].ID = newID
+			break
+		}
+	}
+	if s.character.ID == oldID {
+		s.character.ID = newID
+	}
+	s.notifyLocked()
+}
+
+func nextNumericCharacterID(chars []CharacterConfig) string {
+	var maxID uint64
+	for _, c := range chars {
+		if n, err := strconv.ParseUint(strings.TrimSpace(c.ID), 10, 64); err == nil && n > maxID {
+			maxID = n
+		}
+	}
+	return strconv.FormatUint(maxID+1, 10)
 }

@@ -4,21 +4,21 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	dbcmd "github.com/jurgisjaska/jorogumo/internal/database/command"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 type stubCmdRepo struct {
-	items map[uuid.UUID]dbcmd.Command
+	items  map[uint64]dbcmd.Command
+	nextID uint64
 }
 
 func newStubCmdRepo() *stubCmdRepo {
-	return &stubCmdRepo{items: make(map[uuid.UUID]dbcmd.Command)}
+	return &stubCmdRepo{items: make(map[uint64]dbcmd.Command)}
 }
 
-func (r *stubCmdRepo) Find(id uuid.UUID) (*dbcmd.Command, error) {
+func (r *stubCmdRepo) Find(id uint64) (*dbcmd.Command, error) {
 	c, ok := r.items[id]
 	if !ok {
 		return nil, ErrCommandNotFound
@@ -45,8 +45,11 @@ func (r *stubCmdRepo) FindAll() (dbcmd.Commands, error) {
 }
 
 func (r *stubCmdRepo) Create(entity *dbcmd.Command) error {
-	if entity.ID == uuid.Nil {
-		entity.ID = uuid.New()
+	if entity.ID == 0 {
+		r.nextID++
+		entity.ID = r.nextID
+	} else if entity.ID > r.nextID {
+		r.nextID = entity.ID
 	}
 	r.items[entity.ID] = *entity
 	return nil
@@ -57,7 +60,7 @@ func (r *stubCmdRepo) Update(entity *dbcmd.Command) error {
 	return nil
 }
 
-func (r *stubCmdRepo) RecordMatch(id uuid.UUID, matchedAt time.Time) error {
+func (r *stubCmdRepo) RecordMatch(id uint64, matchedAt time.Time) error {
 	if c, ok := r.items[id]; ok {
 		c.MatchCount++
 		c.LastMatchedAt = &matchedAt
@@ -66,7 +69,7 @@ func (r *stubCmdRepo) RecordMatch(id uuid.UUID, matchedAt time.Time) error {
 	return nil
 }
 
-func (r *stubCmdRepo) Delete(id uuid.UUID) error {
+func (r *stubCmdRepo) Delete(id uint64) error {
 	delete(r.items, id)
 	return nil
 }
@@ -91,6 +94,17 @@ func TestDefaultCommandRegistryMatchingAndPersistence(t *testing.T) {
 	assert.Equal(t, ActionSwitchCharacter, swRes.Command.ActionType)
 	assert.Equal(t, "change character to", swRes.MatchedPhrase)
 	assert.Equal(t, "tars", swRes.Argument)
+
+	// Character-addressed switch commands and chained voice fillers also match cleanly.
+	addressedRes := reg.TestMatch("Hey Rocky, can you please switch to Taurus?", []string{"Rocky", "rocky"})
+	require.True(t, addressedRes.Matched)
+	assert.Equal(t, ActionSwitchCharacter, addressedRes.Command.ActionType)
+	assert.Equal(t, "taurus", addressedRes.Argument)
+
+	backRes := reg.TestMatch("Okay Rocky, switch back to TARS", []string{"Rocky"})
+	require.True(t, backRes.Matched)
+	assert.Equal(t, ActionSwitchCharacter, backRes.Command.ActionType)
+	assert.Equal(t, "tars", backRes.Argument)
 
 	// Adding custom trigger phrase to built-in stop_conversation persists across restart.
 	stopCfg, ok := reg.Get("stop_conversation")

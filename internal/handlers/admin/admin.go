@@ -19,6 +19,7 @@ import (
 	"github.com/jurgisjaska/jorogumo/internal/conversations"
 	"github.com/jurgisjaska/jorogumo/internal/emotion"
 	"github.com/jurgisjaska/jorogumo/internal/hardware"
+	"github.com/jurgisjaska/jorogumo/internal/household"
 	"github.com/jurgisjaska/jorogumo/internal/runtime"
 	"github.com/jurgisjaska/jorogumo/internal/tools"
 	"github.com/jurgisjaska/jorogumo/internal/tts"
@@ -42,6 +43,7 @@ type (
 		aiRouter      *ai.Router
 		tools         *tools.Registry
 		commands      *commands.Registry
+		household     *household.Service
 		templates     *template.Template
 	}
 
@@ -66,7 +68,8 @@ type (
 
 	viewData struct {
 		runtime.Snapshot
-		Kiosk bool
+		Kiosk                 bool
+		InitialInteractionKey string
 	}
 )
 
@@ -114,6 +117,15 @@ func (h *Admin) initialize() *Admin {
 	h.echo.POST("/admin/commands/:id/toggle", h.toggleCommand)
 	h.echo.DELETE("/admin/commands/:id", h.deleteCommand)
 	h.echo.POST("/admin/commands/test-match", h.testCommandMatch)
+	h.echo.GET("/admin/household", h.getHousehold)
+	h.echo.POST("/admin/household", h.createHouseholdMember)
+	h.echo.PUT("/admin/household/:id", h.updateHouseholdMember)
+	h.echo.DELETE("/admin/household/:id", h.deleteHouseholdMember)
+	h.echo.POST("/admin/household/:id/samples", h.uploadHouseholdSample)
+	h.echo.GET("/admin/household/:id/samples/:sampleId", h.serveHouseholdSample)
+	h.echo.DELETE("/admin/household/:id/samples/:sampleId", h.deleteHouseholdSample)
+	h.echo.POST("/admin/household/:id/test-pronunciation", h.testHouseholdPronunciation)
+	h.echo.POST("/admin/household/identify", h.identifyHouseholdSpeaker)
 	h.echo.POST("/admin/speak", h.speak)
 	h.echo.POST("/admin/speak/stop", h.stopSpeech)
 	h.echo.POST("/admin/expression", h.expression)
@@ -125,11 +137,25 @@ func (h *Admin) initialize() *Admin {
 	return h
 }
 
+func interactionLogKey(entry runtime.InteractionLog) string {
+	ts := ""
+	if !entry.Timestamp.IsZero() {
+		ts = entry.Timestamp.Format(time.RFC3339Nano)
+	}
+	return ts + "|" + entry.UserInput + "|" + entry.Response
+}
+
 func (h *Admin) deviceView(c *echo.Context) error {
 	kiosk := strings.TrimSpace(c.QueryParam("kiosk"))
+	snap := h.state.Snapshot()
+	initialInteractionKey := ""
+	if len(snap.Interactions) > 0 {
+		initialInteractionKey = interactionLogKey(snap.Interactions[len(snap.Interactions)-1])
+	}
 	data := viewData{
-		Snapshot: h.state.Snapshot(),
-		Kiosk:    kiosk == "1" || strings.EqualFold(kiosk, "true"),
+		Snapshot:              snap,
+		Kiosk:                 kiosk == "1" || strings.EqualFold(kiosk, "true"),
+		InitialInteractionKey: initialInteractionKey,
 	}
 	return h.render(c, "device.html", data)
 }
@@ -409,6 +435,12 @@ func (h *Admin) SetToolRegistry(registry *tools.Registry) *Admin {
 // SetCommandRegistry attaches the live instant voice command Registry for admin management.
 func (h *Admin) SetCommandRegistry(registry *commands.Registry) *Admin {
 	h.commands = registry
+	return h
+}
+
+// SetHouseholdService attaches the household profile and speaker-identification Service.
+func (h *Admin) SetHouseholdService(service *household.Service) *Admin {
+	h.household = service
 	return h
 }
 

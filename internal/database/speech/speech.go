@@ -1,19 +1,19 @@
 package speech
 
 import (
+	"database/sql"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 )
 
 type (
 	// Segment represents a single sentence/clause row in speech_segments.
 	Segment struct {
-		ID           uuid.UUID  `db:"id" json:"id"`
-		UtteranceID  uuid.UUID  `db:"utterance_id" json:"utterance_id"`
+		ID           uint64     `db:"id" json:"id"`
+		UtteranceID  uint64     `db:"utterance_id" json:"utterance_id"`
 		SegmentOrder int        `db:"segment_order" json:"segment_order"`
 		Text         string     `db:"text" json:"text"`
 		Expression   string     `db:"expression" json:"expression"`
@@ -24,9 +24,9 @@ type (
 
 	// Utterance represents a spoken output row in speech_utterances along with its ordered segments.
 	Utterance struct {
-		ID                uuid.UUID  `db:"id" json:"id"`
+		ID                uint64     `db:"id" json:"id"`
 		SequenceNo        uint64     `db:"sequence_no" json:"sequence_no"`
-		CharacterID       *uuid.UUID `db:"character_id" json:"character_id,omitempty"`
+		CharacterID       *uint64    `db:"character_id" json:"character_id,omitempty"`
 		Text              string     `db:"text" json:"text"`
 		Expression        string     `db:"expression" json:"expression"`
 		Source            string     `db:"source" json:"source,omitempty"`
@@ -50,7 +50,7 @@ type (
 
 	// SpeechRepository defines persistence operations for spoken utterance history.
 	SpeechRepository interface {
-		Find(id uuid.UUID) (*Utterance, error)
+		Find(id uint64) (*Utterance, error)
 		FindRecent(limit int) (Utterances, error)
 		Create(entity *Utterance) error
 	}
@@ -74,8 +74,8 @@ const utteranceSelectColumns = `
 	created_at, updated_at, deleted_at
 `
 
-// Find fetches a single non-deleted Utterance by UUID along with its ordered segments.
-func (r *Repository) Find(id uuid.UUID) (*Utterance, error) {
+// Find fetches a single non-deleted Utterance by ID along with its ordered segments.
+func (r *Repository) Find(id uint64) (*Utterance, error) {
 	var item Utterance
 	err := r.database.Get(&item, `SELECT `+utteranceSelectColumns+` FROM speech_utterances WHERE id = ? AND deleted_at IS NULL`, id)
 	if err != nil {
@@ -113,13 +113,6 @@ func (r *Repository) FindRecent(limit int) (Utterances, error) {
 
 // Create persists a new Utterance and its SpeechSegments atomically in a transaction.
 func (r *Repository) Create(entity *Utterance) error {
-	if entity.ID == uuid.Nil {
-		if id, err := uuid.NewV7(); err == nil {
-			entity.ID = id
-		} else {
-			entity.ID = uuid.New()
-		}
-	}
 	if entity.CreatedAt.IsZero() {
 		entity.CreatedAt = time.Now().UTC()
 	}
@@ -141,31 +134,49 @@ func (r *Repository) Create(entity *Utterance) error {
 		entity.SequenceNo = maxSeq + 1
 	}
 
-	_, err = tx.NamedExec(`
-		INSERT INTO speech_utterances (
-			id, sequence_no, character_id, text, expression,
-			source, device_label, target_device_label, heard,
-			prompt_chars, provider, model_name, latency_ms,
-			interrupt, expect_follow_up, created_at
-		) VALUES (
-			:id, :sequence_no, :character_id, :text, :expression,
-			:source, :device_label, :target_device_label, :heard,
-			:prompt_chars, :provider, :model_name, :latency_ms,
-			:interrupt, :expect_follow_up, :created_at
-		)
-	`, entity)
+	var res sql.Result
+	if entity.ID > 0 {
+		res, err = tx.NamedExec(`
+			INSERT INTO speech_utterances (
+				id, sequence_no, character_id, text, expression,
+				source, device_label, target_device_label, heard,
+				prompt_chars, provider, model_name, latency_ms,
+				interrupt, expect_follow_up, created_at
+			) VALUES (
+				:id, :sequence_no, :character_id, :text, :expression,
+				:source, :device_label, :target_device_label, :heard,
+				:prompt_chars, :provider, :model_name, :latency_ms,
+				:interrupt, :expect_follow_up, :created_at
+			)
+		`, entity)
+	} else {
+		res, err = tx.NamedExec(`
+			INSERT INTO speech_utterances (
+				sequence_no, character_id, text, expression,
+				source, device_label, target_device_label, heard,
+				prompt_chars, provider, model_name, latency_ms,
+				interrupt, expect_follow_up, created_at
+			) VALUES (
+				:sequence_no, :character_id, :text, :expression,
+				:source, :device_label, :target_device_label, :heard,
+				:prompt_chars, :provider, :model_name, :latency_ms,
+				:interrupt, :expect_follow_up, :created_at
+			)
+		`, entity)
+	}
 	if err != nil {
 		return err
+	}
+	if entity.ID == 0 {
+		if id, idErr := res.LastInsertId(); idErr == nil && id > 0 {
+			entity.ID = uint64(id)
+		}
 	}
 
 	for idx, seg := range entity.Segments {
 		segText := strings.TrimSpace(seg.Text)
 		if segText == "" {
 			continue
-		}
-		segID := seg.ID
-		if segID == uuid.Nil {
-			segID = uuid.New()
 		}
 		segExpr := strings.TrimSpace(seg.Expression)
 		if segExpr == "" {
@@ -176,9 +187,9 @@ func (r *Repository) Create(entity *Utterance) error {
 			order = idx
 		}
 		_, err := tx.Exec(`
-			INSERT INTO speech_segments (id, utterance_id, segment_order, text, expression, created_at)
-			VALUES (?, ?, ?, ?, ?, ?)
-		`, segID, entity.ID, order, segText, segExpr, entity.CreatedAt)
+			INSERT INTO speech_segments (utterance_id, segment_order, text, expression, created_at)
+			VALUES (?, ?, ?, ?, ?)
+		`, entity.ID, order, segText, segExpr, entity.CreatedAt)
 		if err != nil {
 			return err
 		}
@@ -191,7 +202,7 @@ func (r *Repository) hydrateSegments(items Utterances) error {
 	if len(items) == 0 {
 		return nil
 	}
-	ids := make([]uuid.UUID, 0, len(items))
+	ids := make([]uint64, 0, len(items))
 	for _, u := range items {
 		ids = append(ids, u.ID)
 	}
@@ -210,7 +221,7 @@ func (r *Repository) hydrateSegments(items Utterances) error {
 	if err := r.database.Select(&segments, query, args...); err != nil {
 		return err
 	}
-	byUtterance := make(map[uuid.UUID][]Segment, len(segments))
+	byUtterance := make(map[uint64][]Segment, len(segments))
 	for _, s := range segments {
 		byUtterance[s.UtteranceID] = append(byUtterance[s.UtteranceID], s)
 	}
